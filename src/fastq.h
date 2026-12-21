@@ -70,43 +70,33 @@ class SequenceRecord : public ReadBundle {
     void writeToFileFASTA(SeqFile& input) const;
     void writeToFileFASTQ(SeqFile& input) const;
 
-    bool doTrim = false;
+    bool fastq;
+    bool doTrim;
     length_t trimStart = 0;
     length_t trimEnd = 0;
 
     void trimRead() {
-        // Store original values before modifying
-        std::string originalRead = read;
-        std::string originalQual = qual;
-
-        try {
-            assert(read.size() == qual.size());
-            read = read.substr(trimStart, trimEnd - trimStart);
-            qual = qual.substr(trimStart, trimEnd - trimStart);
-     
-        } catch (const std::out_of_range& e) {
-            // Reset to original values if an error occurs
-            read = originalRead;
-            qual = originalQual;
-
+        if (trimStart >= read.size()) {
             logger.logWarning("Trimming failed for read " + seqID +
                               ". The read is too short for the specified "
                               "trimming positions. The read will not be "
                               "trimmed.");
+            return;
         }
+
+        read = read.substr(trimStart, trimEnd - trimStart);
+        if (fastq)
+            qual = qual.substr(trimStart, trimEnd - trimStart);
     }
 
-    void dummyTrim() {
-    }
-
-    std::function<void()> trimFunc;
     std::function<bool(SeqFile&)> readFunc;
     std::function<void(SeqFile&)> writeFunc;
 
   public:
     bool readFromFile(SeqFile& input) {
         if (readFunc(input)) {
-            trimFunc(); // trim read if necessary
+            if (doTrim)
+                trimRead();
             makeReverseComplement();
             return true;
         }
@@ -118,7 +108,8 @@ class SequenceRecord : public ReadBundle {
     }
 
     SequenceRecord(bool fastq, bool trim, length_t trimStart, length_t trimEnd)
-        : ReadBundle(), doTrim(trim), trimStart(trimStart), trimEnd(trimEnd) {
+        : ReadBundle(), fastq(fastq), doTrim(trim), trimStart(trimStart),
+          trimEnd(trimEnd) {
         readFunc = fastq ? std::bind(&SequenceRecord::readFromFileFASTQ, this,
                                      std::placeholders::_1)
                          : std::bind(&SequenceRecord::readFromFileFASTA, this,
@@ -127,9 +118,6 @@ class SequenceRecord : public ReadBundle {
                                       std::placeholders::_1)
                           : std::bind(&SequenceRecord::writeToFileFASTA, this,
                                       std::placeholders::_1);
-
-        trimFunc = doTrim ? std::bind(&SequenceRecord::trimRead, this)
-                          : std::bind(&SequenceRecord::dummyTrim, this);
     }
 };
 

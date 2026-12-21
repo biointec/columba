@@ -120,6 +120,17 @@ class MapperIO(unittest.TestCase):
                 self.assertGreater(run.returncode, 0)
                 self.assertIn(b"Invalid FASTQ record", run.stdout + run.stderr)
 
+    def test_trim_reads(self):
+        seq = self.sequence[:50]
+        qual = "1234567890" * 5
+        (self.work / "trim.fa").write_text(f">one\n{seq}\n")
+        (self.work / "trim.fq").write_text(f"@one\n{seq}\n+one\n{qual}")
+        for reads, expected in [("trim.fa", "*"), ("trim.fq", qual[5:35])]:
+            run = self.map_reads("-f", reads, "-T", "5-35", "-o", "trim.sam")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            row = (self.work / "trim.sam").read_text().splitlines()[-1].split("\t")
+            self.assertEqual(row[9:11], [seq[5:35], expected])
+
 
 if __name__ == "__main__":
     BUILD = Path(sys.argv.pop(1)).resolve()
