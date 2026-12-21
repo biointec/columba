@@ -67,9 +67,9 @@ class MapperIO(unittest.TestCase):
         for i in range(7, 150, 12):
             read[i] = "C" if read[i] == "A" else "A"
         (self.work / "long.fa").write_text(">one\n" + "".join(read) + "\n")
-        for k in (12, 13):
-            run = self.map_reads("-f", "long.fa", "-a", "all", "-e", str(k),
-                                 "-o", "long.sam")
+        for options in [("-a", "all", "-e", "12"), ("-a", "all", "-e", "13"),
+                        ("-I", "92")]:
+            run = self.map_reads("-f", "long.fa", *options, "-o", "long.sam")
             self.assertEqual(run.returncode, 0, run.stderr)
             sam = (self.work / "long.sam").read_text()
             self.assertIn("\none\t0\tref\t121\t", sam)
