@@ -171,23 +171,30 @@ void IndexInterface::readSequenceNamesAndPositions(const string& baseFN,
     }
     {
         seqNames.reserve(startPos.size());
-        ifstream ifs(baseFile + ".sna", ios::binary);
+        ifstream ifs(baseFile + ".sna", ios::binary | ios::ate);
         if (!ifs) {
             throw runtime_error("Cannot open file: " + baseFile +
                                 ".sna\nIs the reference index outdated?");
         }
 
-        while (ifs.good()) {
+        // The last position marks the end of the final sequence.
+        size_t remaining = ifs.tellg();
+        ifs.seekg(0);
+        for (size_t i = 1; i < startPos.size(); ++i) {
             size_t len;
-            ifs.read(reinterpret_cast<char*>(&len), sizeof(len));
-
-            string str(len, ' ');
-            ifs.read(&str[0], len);
-
-            seqNames.push_back(str);
+            if (!ifs.read(reinterpret_cast<char*>(&len), sizeof(len)) ||
+                len > remaining - sizeof(len)) {
+                throw runtime_error("Invalid name length in " + baseFile + ".sna");
+            }
+            seqNames.emplace_back(len, ' ');
+            if (!ifs.read(&seqNames.back()[0], len)) {
+                throw runtime_error("Incomplete name in " + baseFile + ".sna");
+            }
+            remaining -= sizeof(len) + len;
         }
-
-        ifs.close();
+        if (remaining) {
+            throw runtime_error("Unexpected extra data in " + baseFile + ".sna");
+        }
     }
 
     // read the first seqID per file (.fsid)
@@ -460,6 +467,17 @@ void IndexInterface::recApproxMatchEdit(
                          bpED->at(0, p.size()));
     }
 
+    // At a reference boundary there may be no DNA extension to finish
+    // the cluster. Process the final column before leaving this branch.
+    auto extend = [&](const FMPos& pos) {
+        const auto pending = stack.size();
+        extendFMPos(pos, stack, counters);
+        if (stack.size() == pending && bpED->inFinalColumn(pos.getDepth())) {
+            goDeeper(cluster, idx + 1, s, parts, occ, counters, descOther,
+                     initOther, {});
+        }
+    };
+
     if (!descendants.empty()) {
         // fill in the matrix for the descendants
 
@@ -489,11 +507,11 @@ void IndexInterface::recApproxMatchEdit(
         FMPos descPos(pair, descendants.back().getDepth());
 
         // push children of final descendant
-        extendFMPos(descPos, stack, counters);
+        extend(descPos);
 
     } else { // get the initial nodes to check
         FMPos startPos(startMatch.getRanges(), 0);
-        extendFMPos(startPos, stack, counters);
+        extend(startPos);
     }
 
 #ifndef RUN_LENGTH_COMPRESSION
@@ -522,7 +540,7 @@ void IndexInterface::recApproxMatchEdit(
             continue; // continue with next node
         }
 #endif // not  RUN_LENGTH_COMPRESSION
-        extendFMPos(currentNode, stack, counters);
+        extend(currentNode);
     }
 }
 
@@ -1119,15 +1137,13 @@ void IndexInterface::approxMatchesNaive(const std::string& pattern,
 
 #ifndef RUN_LENGTH_COMPRESSION // check for in-text verification
         if (currentNode.getRanges().width() <= getSwitchPoint()) {
-            // crossing-over to in-text verification
-            // convert node to an occurrence in the text with the
-            // correct edit distance
-            const auto& startPos =
-                getBeginPositions(currentNode.getRanges().getRangeSA(), 0, 0);
-
+            // Backward search located a suffix ending at pos + row.
+            // A full match can span pattern.size() +/- maxED characters.
+            const length_t startDiff = pattern.size() + maxED - row;
+            const auto& startPos = getBeginPositions(
+                currentNode.getRanges().getRangeSA(), startDiff);
             inTextVerification(startPos, maxED, 0, occurrences, counters,
-                               {pattern, FORWARD},
-                               true); // naive search is forward only
+                               {pattern, FORWARD}, false);
             continue;
         }
 #endif // end non RLC
@@ -1169,8 +1185,10 @@ void IndexInterface::approxMatchesNaiveHamming(const std::string& pattern,
 
 #ifndef RUN_LENGTH_COMPRESSION // in-text verification
         if (node.getRanges().width() <= getSwitchPoint()) {
+            // The unvisited prefix precedes the located suffix.
             inTextVerificationHamming(node.getRanges().getRangeSA(), pattern,
-                                      maxED, 0, 0, occ, counters);
+                                      maxED, 0, pattern.size() - node.getRow(),
+                                      occ, counters);
             continue;
         }
 #else

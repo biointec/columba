@@ -22,6 +22,7 @@
 #include "bitvec.h"      // for Bitvec, Bitref
 #include "definitions.h" // for length_t, COLUMBA_BUILD_INDEX_TAG, COLUMBA_...
 #include "logger.h"      // for Logger, logger
+#include "seqfile.h"     // for FileType, SeqFile
 #include "util.h"        // for fileExists..
 
 #include <algorithm>  // for max, transform, equal, max_element, min_ele...
@@ -42,11 +43,6 @@
 #include "libsais64.h"
 #else
 #include "divsufsort64.h"
-#endif
-
-#ifdef HAVE_ZLIB
-#include "seqfile.h"
-#include <zlib.h> // for gzFile, gzopen, gzclose, gzread, gzwrite
 #endif
 
 #ifndef RUN_LENGTH_COMPRESSION
@@ -121,7 +117,7 @@ bool isGzipped(FileType fileType, const string& filename) {
 #ifndef HAVE_ZLIB
         // If the file is gzipped but zlib support is not available, throw an
         // error
-        throw runtime_error("Error: " + fastaFile +
+        throw runtime_error("Error: " + filename +
                             " is a gzipped FASTA file, but Columba was not "
                             "compiled with zlib support.");
 #else
@@ -205,12 +201,8 @@ void concatenateAndTransform(const std::string& fastaFile,
     while (file.good()) {
         file.getLine(line);
 
-        if (line.empty() || (line.size() == 1 && line[0] == '\n'))
+        if (line.empty())
             continue; // Skip empty lines
-
-        // pop back the new line character
-        if (line.back() == '\n')
-            line.pop_back();
 
         if (line[0] == '>') { // Sequence name line
 
@@ -2063,11 +2055,9 @@ int main(int argc, char* argv[]) {
             }
         }
         processFastaFiles(params);
-    } catch (const std::bad_alloc& e) {
-        logger.logDeveloper("Memory allocation failed. Does your system have "
-                            "enough memory?");
-        // Do specific handling for memory allocation failure
-
+    } catch (const std::bad_alloc&) {
+        logger.logError("Insufficient memory to construct the index.");
+        return EXIT_FAILURE;
     } catch (const std::exception& e) {
         logger.logError("Fatal: " + string(e.what()));
 

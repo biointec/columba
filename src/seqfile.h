@@ -19,9 +19,11 @@
 #ifndef READFILE_H
 #define READFILE_H
 
+#include <cctype>  // for tolower
 #include <cstdio>  // for fgetc, feof, fgets, fputc, fputs, ungetc, NULL, FILE
 #include <cstdlib> // for free, malloc
 #include <fstream> // for ostream
+#include <stdexcept> // for runtime_error
 #include <string>  // for string
 
 #ifdef HAVE_ZLIB
@@ -59,6 +61,25 @@ typedef enum {
 std::ostream& operator<<(std::ostream& out, const FileType& fileType);
 
 std::pair<FileType, std::string> getFileType(const std::string& fn);
+
+inline FileType getOutputFileType(std::string path) {
+    for (char& c : path)
+        c = std::tolower(static_cast<unsigned char>(c));
+
+    const bool gzip = path.size() >= 3 && path.substr(path.size() - 3) == ".gz";
+    if (gzip)
+        path.resize(path.size() - 3);
+    if (path.size() < 4)
+        return UNKNOWN_FT;
+
+    const auto ext = path.substr(path.size() - 4);
+    if (ext == ".sam")
+        return gzip ? SAM_GZ : SAM;
+    if (ext == ".rhs")
+        return gzip ? RHS_GZ : RHS;
+    return UNKNOWN_FT;
+}
+
 // ============================================================================
 // READFILE HANDLER
 // ============================================================================
@@ -84,6 +105,9 @@ class ReadFileHandler {
      */
     virtual void open(const std::string& filename,
                       ReadFileMode mode = READ) = 0;
+
+    // Take ownership of an exclusively created output descriptor on success.
+    virtual bool openOutput(int fd) = 0;
 
     /**
      * Check if the input is still valid
@@ -149,7 +173,7 @@ class ReadFileHandler {
 class RegularReadFileHandler : public ReadFileHandler {
 
   protected:
-    FILE* fh;                 // file handler
+    FILE* fh = nullptr;       // file handler
     const int bufSize = 1024; // buffer size
     char* buffer;             // buffer
 
@@ -162,6 +186,8 @@ class RegularReadFileHandler : public ReadFileHandler {
      * Virtual destructor for you convenience
      */
     ~RegularReadFileHandler() {
+        if (fh)
+            fclose(fh);
         free(buffer);
     }
 
@@ -171,6 +197,7 @@ class RegularReadFileHandler : public ReadFileHandler {
      * @param mode Read (default) or write
      */
     void open(const std::string& filename, ReadFileMode mode = READ) override;
+    bool openOutput(int fd) override;
 
     /**
      * Check if the input is still valid
@@ -198,7 +225,8 @@ class RegularReadFileHandler : public ReadFileHandler {
      * @param line String to write
      */
     void writeLine(const std::string& line) override {
-        fputs(line.c_str(), fh);
+        if (fputs(line.c_str(), fh) == EOF)
+            throw std::runtime_error("Failed to write output");
     }
 
     /**
@@ -206,7 +234,8 @@ class RegularReadFileHandler : public ReadFileHandler {
      * @param c Character to write
      */
     void writeChar(char c) override {
-        fputc(c, fh);
+        if (fputc(c, fh) == EOF)
+            throw std::runtime_error("Failed to write output");
     }
 
     /**
@@ -281,7 +310,9 @@ class RegularReadFileHandler : public ReadFileHandler {
 class GZipReadFileHandler : public ReadFileHandler {
 
   protected:
-    gzFile ifs;               // gzipped input file stream
+    gzFile ifs = Z_NULL;      // gzipped input file stream
+    std::string filename;
+    void checkReadError() const;
     const int bufSize = 1024; // buffer size
     char* buffer;             // buffer
 
@@ -297,6 +328,8 @@ class GZipReadFileHandler : public ReadFileHandler {
      * Destructor
      */
     ~GZipReadFileHandler() {
+        if (ifs)
+            gzclose(ifs);
         free(buffer);
     }
 
@@ -307,6 +340,7 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @return True upon success, false otherwise
      */
     void open(const std::string& filename, ReadFileMode mode) override;
+    bool openOutput(int fd) override;
 
     /**
      * Check if the input is still valid
@@ -322,8 +356,9 @@ class GZipReadFileHandler : public ReadFileHandler {
         while (gzgets(ifs, buffer, bufSize) != NULL) {
             line.append(buffer);
             if (line.back() == '\n')
-                break;
+                return;
         }
+        checkReadError();
     }
 
     /**
@@ -331,7 +366,9 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @param line String to write
      */
     void writeLine(const std::string& line) override {
-        gzwrite(ifs, line.c_str(), line.length());
+        const int written = gzwrite(ifs, line.data(), line.size());
+        if (written < 0 || static_cast<size_t>(written) != line.size())
+            throw std::runtime_error("Failed to write gzip output");
     }
 
     /**
@@ -339,7 +376,8 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @param c Character to write
      */
     void writeChar(char c) override {
-        gzputc(ifs, c);
+        if (gzputc(ifs, c) == -1)
+            throw std::runtime_error("Failed to write gzip output");
     }
 
     /**
@@ -347,9 +385,11 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @return The character
      */
     char peekCharacter() override {
-        char c;
-        c = gzgetc(ifs);
-        gzungetc(c, ifs);
+        const int c = gzgetc(ifs);
+        if (c == -1)
+            checkReadError();
+        else
+            gzungetc(c, ifs);
         return c;
     }
 
@@ -358,7 +398,10 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @return The character
      */
     char getCharacter() override {
-        return gzgetc(ifs);
+        const int c = gzgetc(ifs);
+        if (c == -1)
+            checkReadError();
+        return c;
     }
 
     /**
@@ -437,12 +480,21 @@ class SeqFile {
         this->filename = filename;
     }
 
+    bool openOutput(int fd) {
+        return rfHandler->openOutput(fd);
+    }
+
     /**
-     * Read a line from file
+     * Read a line without its LF or CRLF terminator.
      * @param line Line that was read (empty if failed)
      */
     void getLine(std::string& line) {
         rfHandler->getLine(line);
+        if (!line.empty() && line.back() == '\n') {
+            line.pop_back();
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+        }
     }
 
     /**
@@ -506,6 +558,21 @@ class SeqFile {
     size_t estimateASCIISize() {
         return rfHandler->estimateASCIISize(filename);
     }
+};
+
+// Publish regular files only after both input and output have closed cleanly.
+class OutputDestination {
+    std::string destination;
+    std::string temporary;
+
+  public:
+    explicit OutputDestination(const std::string& path) : destination(path) {}
+    OutputDestination(const OutputDestination&) = delete;
+    OutputDestination& operator=(const OutputDestination&) = delete;
+    ~OutputDestination();
+
+    void open(SeqFile& stream);
+    void commit();
 };
 
 #endif

@@ -66,27 +66,24 @@ bool SequenceRecord::readFromFileFASTQ(SeqFile& inputFile) {
         throw ios::failure("File " + inputFile.getFileName() +
                            " doesn't appear to be in FastQ format");
     }
+    string separator;
     inputFile.getLine(seqID);
-    if (!seqID.empty() && seqID.back() == '\n')
-        seqID.pop_back();
-
-    // read the actual read
     inputFile.getLine(read);
-    if (!read.empty() && read.back() == '\n')
-        read.pop_back();
-
-    // read the + line
-    string dummy;
-    inputFile.getLine(dummy);
-    // read the quality scores
+    inputFile.getLine(separator);
     inputFile.getLine(qual);
-    if (!qual.empty() && qual.back() == '\n')
-        qual.pop_back();
+
+    if (seqID.size() < 2 || seqID[1] == ' ' || seqID[1] == '\t' ||
+        read.empty() || separator.empty() || separator.front() != '+' ||
+        qual.size() != read.size() ||
+        any_of(qual.begin(), qual.end(),
+               [](char q) { return q < '!' || q > '~'; })) {
+        throw ios::failure("Invalid FASTQ record " + seqID + " in " +
+                           inputFile.getFileName());
+    }
 
     cleanUpRecord();
     ReadBundle::makeReverseComplement();
-
-    return !read.empty();
+    return true;
 }
 
 void SequenceRecord::writeToFileFASTQ(SeqFile& inputFile) const {
@@ -121,8 +118,6 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
         throw ios::failure("File " + inputFile.getFileName() +
                            " doesn't appear to be in Fasta format");
     inputFile.getLine(seqID);
-    if (!seqID.empty() && seqID.back() == '\n')
-        seqID.pop_back();
 
     // read the actual read line by line until a new sequence identifier is
     // found or the end of the file is reached
@@ -133,8 +128,6 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
             break;
         }
         inputFile.getLine(line);
-        if (!line.empty() && line.back() == '\n')
-            line.pop_back();
         read += line;
     }
 
@@ -262,11 +255,20 @@ Reader::Reader(const string& filename1, const string& filename2)
 
     fastq1 = (fileType1 == FASTQ || fileType1 == FASTQ_GZ);
 
+    if (pairedEnd)
+        tie(fileType2, baseFilename2) = getFileType(filename2);
+
+#ifndef HAVE_ZLIB
+    if (fileType1 == FASTA_GZ || fileType1 == FASTQ_GZ ||
+        fileType2 == FASTA_GZ || fileType2 == FASTQ_GZ) {
+        throw runtime_error("Software was compiled without zlib support");
+    }
+#endif
+
     // no second file specified, assume single-ended reads
     if (!pairedEnd)
         return;
 
-    tie(fileType2, baseFilename2) = getFileType(filename2);
     if (fileType2 == UNKNOWN_FT) {
         string msg = "don't know how to open file: \"" + filename2 +
                      "\"\nExpected one of the following extensions: "
@@ -281,15 +283,13 @@ Reader::Reader(const string& filename1, const string& filename2)
 }
 
 void Reader::readerThread() {
-    // open the read file(s)
-    SeqFile file1(fileType1 == FASTQ_GZ || fileType1 == FASTA_GZ);
-    file1.open(filename1);
-
-    SeqFile file2(fileType2 == FASTQ_GZ || fileType2 == FASTA_GZ);
-    if (pairedEnd)
-        file2.open(filename2);
-
     try {
+        SeqFile file1(fileType1 == FASTQ_GZ || fileType1 == FASTA_GZ);
+        file1.open(filename1);
+        SeqFile file2(fileType2 == FASTQ_GZ || fileType2 == FASTA_GZ);
+        if (pairedEnd)
+            file2.open(filename2);
+
         // recheck the chunksize every 8 blocks to start
         size_t checkPoint = 8;
         size_t blockCounter = 0;
@@ -297,7 +297,11 @@ void Reader::readerThread() {
         while (file1.good()) {
             // A) wait until an input block is available
             unique_lock<mutex> inputLock(inputMutex);
-            inputReady.wait(inputLock, [this] { return !inputBlocks.empty(); });
+            inputReady.wait(inputLock, [this] {
+                return stopRequested || !inputBlocks.empty();
+            });
+            if (stopRequested)
+                break;
 
             // get the input block
             ReadBlock block = std::move(inputBlocks.back());
@@ -342,8 +346,9 @@ void Reader::readerThread() {
                     bool change = false;
                     auto prevSize = targetChunkSize;
 
-                    if (averageProcessingTime < lowEndProcessingTime ||
-                        averageProcessingTime > highEndProcessingTime) {
+                    if (averageProcessingTime.count() > 0 &&
+                        (averageProcessingTime < lowEndProcessingTime ||
+                         averageProcessingTime > highEndProcessingTime)) {
                         int multFactor =
                             (midProcessingTime / averageProcessingTime);
                         targetChunkSize *= multFactor;
@@ -374,14 +379,14 @@ void Reader::readerThread() {
                 blockCounter = 0;        // Reset block counter after processing
             }
         }
+        // Propagate deferred gzip errors before declaring the input complete.
+        file1.close();
+        if (pairedEnd)
+            file2.close();
     } catch (...) {
         logger.logDeveloper("Reader thread caught an exception");
         exceptionPtr = current_exception();
     }
-
-    file1.close();
-    if (pairedEnd)
-        file2.close();
 
     // send a termination message to the workers
     unique_lock<mutex> workLock(workMutex);
@@ -458,48 +463,40 @@ void Reader::joinReaderThread() {
 OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                            const string& commandLineParameters,
                            const SequencingMode& sequencingMode, bool reorder)
-    : writeFile(writeFile), fileType(UNKNOWN_FT), reorder(reorder),
-      headerFile(headerFile), commandLineParameters(commandLineParameters),
+    : writeFile(writeFile), destination(writeFile),
+      fileType(getOutputFileType(writeFile)),
+      reorder(reorder), commandLineParameters(commandLineParameters),
       sMode(sequencingMode), lastLogTime(chrono::high_resolution_clock::now()),
       startTime(chrono::high_resolution_clock::now()) {
-
-    // try to figure out the file format based on the ext
-    string ext;
-    fileType = UNKNOWN_FT;
-
-    if (writeFile.length() >= 4)
-        ext = writeFile.substr(writeFile.length() - 4);
-    transform(ext.begin(), ext.end(), ext.begin(), ::toupper);
-    if (ext == ".SAM") {
-        fileType = SAM;
-    } else if (ext == ".RHS") {
-        fileType = RHS;
-    }
-
-    if (writeFile.length() >= 7)
-        ext = writeFile.substr(writeFile.length() - 7);
-    transform(ext.begin(), ext.end(), ext.begin(), ::toupper);
-    if (ext == ".SAM.GZ") {
-        fileType = SAM_GZ;
-    } else if (ext == ".RHS.GZ") {
-        fileType = RHS_GZ;
-    }
 
     if (fileType == UNKNOWN_FT) {
         string msg = "don't know how to open file: \"" + writeFile +
                      "\"\nExpected one of the following extensions: "
-                     ".sam or .sam.gz\n";
+                     ".sam, .sam.gz, .rhs or .rhs.gz\n";
         throw runtime_error(msg);
+    }
+
+    if (fileType == SAM || fileType == SAM_GZ) {
+        header.open(headerFile, ios::binary);
+        if (!header)
+            throw runtime_error("Unable to open the header file " + headerFile);
     }
 }
 
-void OutputWriter::start(const size_t size, const size_t threads) {
+void OutputWriter::start(size_t size, size_t threads, Reader& reader) {
     maxNumChunks = size;
     terminationMessagesReceived = 0, terminationMessagesSent = 0;
     this->threads = threads;
     nextChunkID = 0; // waiting on zeroth chunk
-    // start writer thread
-    wThread = thread(&OutputWriter::writerThread, this);
+    wThread = thread([this, &reader] {
+        try {
+            writerThread();
+        } catch (...) {
+            writerError = current_exception();
+            reader.stop();
+            stop(); // Release workers waiting for space in the output queue.
+        }
+    });
 }
 
 void OutputWriter::joinWriterThread() {
@@ -507,6 +504,10 @@ void OutputWriter::joinWriterThread() {
         wThread.join();
     }
     outputChunks.clear();
+    if (writerError)
+        rethrow_exception(writerError);
+    destination.commit();
+    logger.logInfo("Finished writing to output file: " + writeFile);
 }
 
 void OutputWriter::commitChunk(OutputChunk& chunk) {
@@ -516,10 +517,15 @@ void OutputWriter::commitChunk(OutputChunk& chunk) {
     // acquire the mutex
     unique_lock<mutex> outputLock(outputMapMutex);
     outputSpace.wait(outputLock, [this, chunkID] {
+        if (stopRequested)
+            return true;
         return (reorder) ? ((chunkID == nextChunkID) ||
                             (outputChunks.size() < maxNumChunks - 1))
                          : outputChunks.size() < maxNumChunks;
     });
+    if (stopRequested)
+        return;
+
     // move chunk into map
     outputChunks[chunkID] = std::move(chunk);
 
@@ -565,9 +571,8 @@ void OutputWriter::logProcess(length_t processedRecords, bool alwaysLog) {
 }
 
 void OutputWriter::writerThread() {
-    // open the read file(s)
     SeqFile writeSeq(fileType == SAM_GZ || fileType == RHS_GZ);
-    writeSeq.open(writeFile, WRITE);
+    destination.open(writeSeq);
 
     bool isSAM = (fileType == SAM || fileType == SAM_GZ);
 
@@ -576,22 +581,18 @@ void OutputWriter::writerThread() {
 
     // write the  headers
     if (isSAM) {
-        writeSeq.writeLine("@HD\tVN:1.6\tSO:queryname\n");
-
-       
+        // Reordering preserves input order, which can be arbitrary.
+        writeSeq.writeLine("@HD\tVN:1.6\tSO:unsorted\n");
         writeSeq.writeLine("@PG\tID:Columba" + getVersionString() +
                            "\tPN:Columba\tCL:" + commandLineParameters + "\n");
 
-        ifstream ifs(headerFile, ios::binary);
-
-        if (!ifs) {
-            logger.logError("Unable to open the header file\n");
-        } else {
-            string line;
-            while (getline(ifs, line)) {
-                writeSeq.writeLine(line + "\n");
-            }
+        string line;
+        while (getline(header, line)) {
+            writeSeq.writeLine(line + "\n");
         }
+        if (header.bad())
+            throw runtime_error("Failed to read SAM header");
+        header.close();
     } else {
         if (sMode == SINGLE_END) {
             writeSeq.writeLine("ReadID\tHits\n");
@@ -710,7 +711,6 @@ void OutputWriter::writerThread() {
     writeSeq.close();
 
     logProcess(processedRecords, true);
-    logger.logInfo("Finished writing to output file: " + writeFile);
 
     // add dropped unique matches
     counters.inc(Counters::TOTAL_UNIQUE_MATCHES,
@@ -722,13 +722,15 @@ void OutputWriter::sendTermination(size_t chunkID) {
     // send a termination message (empty block)
     unique_lock<mutex> outputLock(outputMapMutex);
 
-    outputChunks[chunkID + terminationMessagesSent] =
-        OutputChunk::makeEndOutput(chunkID + terminationMessagesSent);
-    terminationMessagesSent++;
+    if (stopRequested)
+        return;
 
-    // signal the output thread if necessary
-    if (!reorder || chunkID == nextChunkID) {
+    // All workers report the same final chunk ID. Each end marker needs
+    // its own ID, both for insertion and for waking the ordered writer.
+    const size_t endID = chunkID + terminationMessagesSent++;
+    outputChunks[endID] = OutputChunk::makeEndOutput(endID);
 
+    if (!reorder || endID == nextChunkID) {
         outputReady.notify_one();
     }
 

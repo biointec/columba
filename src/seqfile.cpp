@@ -18,7 +18,17 @@
 
 #include "seqfile.h"
 #include <algorithm>
+#include <cerrno>
+#include <fcntl.h>
+#include <random>
+#include <sys/stat.h>
 #include <unordered_map>
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #ifdef HAVE_ZLIB
 #include "zlib.h" // for gzeof, gzgets, gzputc, gzungetc, gzwrite, gzgetc
@@ -109,6 +119,14 @@ void RegularReadFileHandler::open(const string& filename, ReadFileMode mode) {
         fh = fopen(filename.c_str(), "r");
     else
         fh = fopen(filename.c_str(), "w");
+    if (!fh)
+        throw runtime_error("Cannot open file " + filename);
+}
+
+bool RegularReadFileHandler::openOutput(int fd) {
+    mode = WRITE;
+    fh = fdopen(fd, "w");
+    return fh != nullptr;
 }
 
 void RegularReadFileHandler::reset() {
@@ -117,7 +135,10 @@ void RegularReadFileHandler::reset() {
 }
 
 void RegularReadFileHandler::close() {
-    fclose(fh);
+    const int result = fclose(fh);
+    fh = nullptr;
+    if (mode == WRITE && result != 0)
+        throw runtime_error("Failed to close output");
 }
 
 // ============================================================================
@@ -128,8 +149,25 @@ void RegularReadFileHandler::close() {
 
 void GZipReadFileHandler::open(const std::string& filename, ReadFileMode mode) {
     this->mode = mode;
+    this->filename = filename;
     const char* m = (mode == READ) ? "r" : "w";
     ifs = gzopen(filename.c_str(), m);
+    if (!ifs)
+        throw runtime_error("Cannot open gzip file " + filename);
+}
+
+bool GZipReadFileHandler::openOutput(int fd) {
+    mode = WRITE;
+    ifs = gzdopen(fd, "wb");
+    return ifs != Z_NULL;
+}
+
+void GZipReadFileHandler::checkReadError() const {
+    int status;
+    const char* message = gzerror(ifs, &status);
+    if (status != Z_OK)
+        throw runtime_error("Failed to read gzip input " + filename + ": " +
+                            (message ? message : "unknown gzip error"));
 }
 
 void GZipReadFileHandler::reset() {
@@ -137,8 +175,12 @@ void GZipReadFileHandler::reset() {
 }
 
 void GZipReadFileHandler::close() {
-    gzclose(ifs);
+    const int result = gzclose(ifs);
     ifs = Z_NULL;
+    // zlib can defer an incomplete stream error until close.
+    if (result != Z_OK)
+        throw runtime_error(mode == WRITE ? "Failed to close gzip output"
+                                          : "Incomplete gzip input " + filename);
 }
 
 #endif
@@ -159,4 +201,72 @@ SeqFile::SeqFile(bool gzipped) : rfHandler(NULL) {
     else
         rfHandler = new RegularReadFileHandler();
 #endif
+}
+
+OutputDestination::~OutputDestination() {
+    if (!temporary.empty())
+        std::remove(temporary.c_str());
+}
+
+void OutputDestination::open(SeqFile& stream) {
+    // Keep streams such as named pipes and devices connected to their readers.
+    // For ordinary files, create the temporary sibling on the same filesystem.
+    int permissions = 0666;
+#ifdef _WIN32
+    const auto slash = destination.find_last_of("/\\");
+    const DWORD attributes = GetFileAttributesA(destination.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES &&
+        (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY |
+                       FILE_ATTRIBUTE_REPARSE_POINT)))
+        throw runtime_error("Cannot replace output " + destination);
+#else
+    struct stat info;
+    if (stat(destination.c_str(), &info) == 0) {
+        if (!S_ISREG(info.st_mode)) {
+            stream.open(destination, WRITE);
+            return;
+        }
+        if (access(destination.c_str(), W_OK) != 0)
+            throw runtime_error("Cannot write output " + destination);
+        permissions = info.st_mode & 0777;
+        // Follow an existing symlink instead of replacing the link itself.
+        char* target = realpath(destination.c_str(), nullptr);
+        if (!target)
+            throw runtime_error("Cannot resolve output " + destination);
+        destination = target;
+        free(target);
+    } else if (errno != ENOENT || lstat(destination.c_str(), &info) == 0) {
+        // This includes dangling symlinks.
+        throw runtime_error("Cannot inspect output " + destination);
+    }
+    const auto slash = destination.rfind('/');
+#endif
+
+    string candidate = destination.substr(0, slash + 1) + ".columba.tmp." +
+                       to_string(random_device{}());
+    int flags = O_CREAT | O_EXCL | O_WRONLY;
+#ifdef _WIN32
+    flags |= O_BINARY;
+#endif
+    const int fd = ::open(candidate.c_str(), flags, permissions);
+    if (fd < 0)
+        throw runtime_error("Cannot create temporary output for " + destination);
+    temporary.swap(candidate);
+    if (!stream.openOutput(fd)) {
+        ::close(fd);
+        throw runtime_error("Cannot open output " + destination);
+    }
+}
+
+void OutputDestination::commit() {
+    if (temporary.empty())
+        return;
+#ifdef _WIN32
+    if (!MoveFileExA(temporary.c_str(), destination.c_str(),
+                     MOVEFILE_REPLACE_EXISTING))
+#else
+    if (std::rename(temporary.c_str(), destination.c_str()) != 0)
+#endif
+        throw runtime_error("Cannot replace output " + destination);
+    temporary.clear();
 }

@@ -482,19 +482,14 @@ class InferParametersQueue {
     vector<length_t> fragSizes;       // vector of fragment sizes
     vector<Orientation> orientations; // vector of orientations
 
-    mutex readsGivenMutex;
-    length_t readsGiven = 0; // Number of reads given to the workers
-
-    mutex unambiguousPairsMutex;
-    length_t unambiguousPairs = 0; // Number of unambiguous pairs
-
-    mutex stopMutex;
-    bool stop = false; // Stop flag
+    // Progress reports read both counters, so keep them under one lock.
+    mutex progressMutex;
+    length_t readsGiven = 0;
+    length_t unambiguousPairs = 0;
+    bool stop = false;
 
     length_t logThresholdUnambiguousPairs = PE_NUMBER_PAIRS_FOR_INFERENCE / 2;
     length_t logThresholdReadsGiven = PE_MAX_READS_FOR_INFERENCE / 2;
-
-    mutex numLogsMutex;
     length_t numLogsPairs = 0;
     length_t numLogsReads = 0;
 
@@ -512,8 +507,6 @@ class InferParametersQueue {
     }
 
     void log() {
-        // acquire the numLogsMutex
-        lock_guard<mutex> lock(numLogsMutex);
         if (unambiguousPairs >=
             logThresholdUnambiguousPairs * (numLogsPairs + 1)) {
             logMessage();
@@ -532,11 +525,10 @@ class InferParametersQueue {
      * such pairs have been found the stop flag is set to true.
      */
     void unambiguousPairsIncrement() {
-        lock_guard<mutex> lock(unambiguousPairsMutex);
+        lock_guard<mutex> lock(progressMutex);
         unambiguousPairs++;
         log();
         if (unambiguousPairs >= PE_NUMBER_PAIRS_FOR_INFERENCE) {
-            lock_guard<mutex> lockStop(stopMutex);
             stop = true;
         }
     }
@@ -559,22 +551,21 @@ class InferParametersQueue {
      * processed of if no chunk exists
      */
     bool getNextChunk(vector<ReadBundle>& input, size_t& chunkID) {
-        unique_lock<mutex> lock(stopMutex);
+        unique_lock<mutex> lock(progressMutex);
         if (stop) {
             return false;
         }
-        lock.unlock(); // release stopMutex
+        lock.unlock(); // Waiting for input must not block other workers.
         if (!myReader.getNextChunk(input, chunkID)) {
             return false;
         }
-        lock_guard<mutex> lockReadsGiven(readsGivenMutex);
-        log();
+        lock.lock();
         readsGiven += input.size();
+        log();
 
         if (readsGiven >= PE_MAX_READS_FOR_INFERENCE) {
-            lock_guard<mutex> lockStop(stopMutex);
             stop = true;
-        } // releases stopMutex
+        }
         return true;
     }
 
@@ -645,6 +636,15 @@ class InferParametersQueue {
 
         if (nextOutputToGive >= processedChunks.size()) {
             return false;
+        }
+        // Workers append batches in completion order. If a missing early
+        // chunk stays behind a full writer queue, all workers can block.
+        if (nextOutputToGive == 0) {
+            sort(processedChunks.begin(), processedChunks.end(),
+                 [](const InferParametersProcessedChunk& a,
+                    const InferParametersProcessedChunk& b) {
+                     return a.output.getChunkID() < b.output.getChunkID();
+                 });
         }
         output = std::move(processedChunks[nextOutputToGive]);
         nextOutputToGive++;
@@ -1096,8 +1096,6 @@ std::unique_ptr<Reader> createReader(const Parameters& params) {
         if (params.doTrim) {
             reader->setTrimming(params.trimStart, params.trimEnd);
         }
-        size_t targetChunk = 64 * 1;
-        reader->startReaderThread(targetChunk, params.nThreads);
         return reader;
     } catch (const std::exception& e) {
         logger.logError("Problem with reading the reads file(s): " +
@@ -1115,11 +1113,9 @@ std::unique_ptr<Reader> createReader(const Parameters& params) {
  */
 std::unique_ptr<OutputWriter> createOutputWriter(const Parameters& params) {
     try {
-        auto writer = std::make_unique<OutputWriter>(
+        return std::make_unique<OutputWriter>(
             params.outputFile, params.base + ".headerSN.bin", params.command,
             params.sMode, params.reorder);
-        writer->start(max<int>(5, (params.nThreads * 3) / 2), params.nThreads);
-        return writer;
     } catch (const std::exception& e) {
         logger.logError("Problem with writing to the output file: " +
                         std::string(e.what()));
@@ -1203,6 +1199,10 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
 
         std::vector<std::thread> workers(params.nThreads);
         length_t maxOrIdentity = params.getMaxOrIdentity();
+        const size_t targetChunk = 64;
+        writer.start(max<int>(5, (params.nThreads * 3) / 2), params.nThreads,
+                     reader);
+        reader.startReaderThread(targetChunk, params.nThreads);
 
         if (params.sMode == SINGLE_END) {
             startSingleEndWorkers(workers, reader, writer, strategy,
@@ -1219,6 +1219,7 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
                        " mapping threads finished mapping in " +
                        std::to_string(elapsed.count()) + "s");
 
+        // Only publish the staged output if all input was read successfully.
         reader.joinReaderThread();
         writer.joinWriterThread();
     } catch (const std::exception& e) {
@@ -1286,14 +1287,8 @@ int main(int argc, char* argv[]) {
     // set logger verbosity
     logger.setVerbose(params.verbose);
 
-    std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
-    if (!writerPtr) {
-        return EXIT_FAILURE;
-    }
-
     std::unique_ptr<Reader> readerPtr = createReader(params);
     if (!readerPtr) {
-        writerPtr.reset();
         return EXIT_FAILURE;
     }
 
@@ -1313,6 +1308,12 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<SearchStrategy> strategy =
         createSearchStrategy(params, *indexPtr);
     if (!strategy) {
+        return EXIT_FAILURE;
+    }
+
+    // Validate the reads, index and search strategy before starting I/O.
+    std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
+    if (!writerPtr) {
         return EXIT_FAILURE;
     }
 

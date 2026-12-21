@@ -28,11 +28,11 @@
 #include "seqfile.h"      // for FileType
 
 #include <algorithm> // for max, transform
-#include <atomic>
 #include <chrono> // for minutes, seconds, high_resolution_clock, time_p...
 #include <condition_variable> // for condition_variable
-#include <ctype.h>            // for toupper
 #include <deque>              // for deque
+#include <exception>          // for exception_ptr
+#include <fstream>            // for ifstream
 #include <functional>         // for bind, function, _1
 #include <memory>             // for allocator_traits<>::value_type
 #include <mutex>              // for mutex, lock_guard
@@ -69,43 +69,33 @@ class SequenceRecord : public ReadBundle {
     void writeToFileFASTA(SeqFile& input) const;
     void writeToFileFASTQ(SeqFile& input) const;
 
-    bool doTrim = false;
+    bool fastq;
+    bool doTrim;
     length_t trimStart = 0;
     length_t trimEnd = 0;
 
     void trimRead() {
-        // Store original values before modifying
-        std::string originalRead = read;
-        std::string originalQual = qual;
-
-        try {
-            assert(read.size() == qual.size());
-            read = read.substr(trimStart, trimEnd - trimStart);
-            qual = qual.substr(trimStart, trimEnd - trimStart);
-     
-        } catch (const std::out_of_range& e) {
-            // Reset to original values if an error occurs
-            read = originalRead;
-            qual = originalQual;
-
+        if (trimStart >= read.size()) {
             logger.logWarning("Trimming failed for read " + seqID +
                               ". The read is too short for the specified "
                               "trimming positions. The read will not be "
                               "trimmed.");
+            return;
         }
+
+        read = read.substr(trimStart, trimEnd - trimStart);
+        if (fastq)
+            qual = qual.substr(trimStart, trimEnd - trimStart);
     }
 
-    void dummyTrim() {
-    }
-
-    std::function<void()> trimFunc;
     std::function<bool(SeqFile&)> readFunc;
     std::function<void(SeqFile&)> writeFunc;
 
   public:
     bool readFromFile(SeqFile& input) {
         if (readFunc(input)) {
-            trimFunc(); // trim read if necessary
+            if (doTrim)
+                trimRead();
             makeReverseComplement();
             return true;
         }
@@ -117,7 +107,8 @@ class SequenceRecord : public ReadBundle {
     }
 
     SequenceRecord(bool fastq, bool trim, length_t trimStart, length_t trimEnd)
-        : ReadBundle(), doTrim(trim), trimStart(trimStart), trimEnd(trimEnd) {
+        : ReadBundle(), fastq(fastq), doTrim(trim), trimStart(trimStart),
+          trimEnd(trimEnd) {
         readFunc = fastq ? std::bind(&SequenceRecord::readFromFileFASTQ, this,
                                      std::placeholders::_1)
                          : std::bind(&SequenceRecord::readFromFileFASTA, this,
@@ -126,9 +117,6 @@ class SequenceRecord : public ReadBundle {
                                       std::placeholders::_1)
                           : std::bind(&SequenceRecord::writeToFileFASTA, this,
                                       std::placeholders::_1);
-
-        trimFunc = doTrim ? std::bind(&SequenceRecord::trimRead, this)
-                          : std::bind(&SequenceRecord::dummyTrim, this);
     }
 };
 
@@ -288,6 +276,7 @@ class Reader {
     std::thread iThread; // input thread
 
     // input thread variables (protect by inputMutex)
+    bool stopRequested = false;
     std::mutex inputMutex;              // input thread mutex
     std::condition_variable inputReady; // input blocks ready condition
     std::vector<ReadBlock> inputBlocks; // input blocks that are empty
@@ -372,6 +361,13 @@ class Reader {
      * This function blocks until the reader thread has finished.
      */
     void joinReaderThread();
+
+    // Stop producing blocks after an output failure.
+    void stop() {
+        std::lock_guard<std::mutex> lock(inputMutex);
+        stopRequested = true;
+        inputReady.notify_one();
+    }
 
     /**
      * Add processing time of a single chunk
@@ -602,13 +598,13 @@ class OutputChunk {
 class OutputWriter {
   private:
     std::string writeFile; // The file to write to
+    OutputDestination destination;
     FileType fileType;     // The type of the writeFile
     bool reorder = false;  // whether we keep the original order
     size_t maxNumChunks; // the maximum no. of unprocessed chunks stored in the
                          // writer
     std::thread wThread; // thread to write to disk
-    std::string headerFile; // The file to get the info about the index for
-                            // the header from
+    std::ifstream header; // Reference sequence names for the SAM header
     std::string commandLineParameters; // The command line parameters with
                                        // which the program was started
     const SequencingMode sMode; // The sequencing mode (paired- or single-end)
@@ -637,7 +633,8 @@ class OutputWriter {
     std::chrono::time_point<std::chrono::high_resolution_clock> startTime;
 
     // variables for stopping
-    std::atomic<bool> stopRequested{false}; // Add stop flag
+    bool stopRequested = false; // protected by outputMapMutex
+    std::exception_ptr writerError;
 
     /**
      * Writes chunks to file
@@ -669,7 +666,8 @@ class OutputWriter {
 
     ~OutputWriter() {
         stop();
-        joinWriterThread();
+        if (wThread.joinable())
+            wThread.join();
     }
 
     /**
@@ -678,18 +676,21 @@ class OutputWriter {
      * @param maxNumChunks the maximum number of chunks to store concurrently in
      * the writer. Must be at least the number of threads.
      * @param threads the number of threads
+     * @param reader input producer to stop if output fails
      */
-    void start(const size_t maxNumChunks, const size_t threads);
+    void start(size_t maxNumChunks, size_t threads, Reader& reader);
 
     /**
      * Stop the writer thread
      */
     void stop() {
+        std::lock_guard<std::mutex> lock(outputMapMutex);
         stopRequested = true;
-        outputReady.notify_all(); // Wake up the thread if it's waiting
+        outputReady.notify_all();
+        outputSpace.notify_all();
     }
     /**
-     * Join the writer thread
+     * Join and publish the output after the reader has joined successfully.
      */
     void joinWriterThread();
 

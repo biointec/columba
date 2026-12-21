@@ -436,7 +436,6 @@ void SearchStrategy::matchWithSearches(const string& seq, const length_t k,
     vector<Substring> parts;
 
     // partition the read
-    count++;
     partition(seq, parts, numParts, k, exactMatchRanges, counters);
 
     if (parts.empty()) {
