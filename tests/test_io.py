@@ -61,6 +61,10 @@ class MapperIO(unittest.TestCase):
     def test_naive_edit_suffix(self):
         self.check_naive_suffix("edit", self.sequence[175:195] + self.sequence[196:225])
 
+    def test_naive_hamming_suffix(self):
+        alt = "G" if self.sequence[195] == "T" else "T"
+        self.check_naive_suffix("hamming", self.sequence[175:195] + alt + self.sequence[196:225])
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

@@ -1174,8 +1174,10 @@ void IndexInterface::approxMatchesNaiveHamming(const std::string& pattern,
 
 #ifndef RUN_LENGTH_COMPRESSION // in-text verification
         if (node.getRanges().width() <= getSwitchPoint()) {
+            // The unvisited prefix precedes the located suffix.
             inTextVerificationHamming(node.getRanges().getRangeSA(), pattern,
-                                      maxED, 0, 0, occ, counters);
+                                      maxED, 0, pattern.size() - node.getRow(),
+                                      occ, counters);
             continue;
         }
 #else
