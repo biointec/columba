@@ -76,6 +76,8 @@ class BWTRepresentation { // e.g. S = 5 for DNA (A,C,G,T + $)
     size_t symbol(size_t k) const {
         if (k == dollarPos)
             return 0;
+        // LF will need the rank counters as soon as the symbol is known.
+        bv.prefetchCounts(k);
         size_t c = S - 1;
         for (size_t i = 0; i < S - 2; ++i)
             c -= bv(i, k);
