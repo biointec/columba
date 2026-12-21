@@ -22,8 +22,6 @@
 
 #include "../alphabet.h"
 
-#include <array>
-#include <bitset>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -45,52 +43,11 @@ class EncodedText {
     static // clang complains about static const based on S
 #endif
         const uint64_t B = ceil(log2(S));
-    // bitmask where the first B bits are 1, and other bits are 0
-#if !defined(__clang__)
-    static // see comment around field B
-#endif
-        const uint64_t bitmask = (-1ull) ^ (-1ull >> B);
-
-    // 64-bit word where the bit at index i indicates whether a symbol starting
-    // at index i overflows into the next word
-#if !defined(__clang__)
-    static // see comment around field B
-#endif
-        const uint64_t hasOverflowBits =
-            ~(-1ull << (B -
-                        1)); // the bit at index i indicates whether a symbol
-                             // starting at index i overflows into the next word
-    // masks for overflow (either all 0's or all 1's)
-    const static std::array<uint64_t, 2> overflowMasks;
 
     // the encoded text, where each symbol takes up B bits
     std::vector<uint64_t> encodedText;
     // Size (in symbols) of the text
     size_t tSize;
-
-    /**
-     * Helper function to get a 64-bit containing either all 1's or all 0's
-     * @param index the index in the word
-     * @returns all 1's if a symbol starting at index overflows into next word,
-     * all 0's if the symbol starting at index does not overflow into the next
-     * word
-     */
-#if !defined(__clang__)
-    static // see comment around field B
-#endif
-        uint64_t
-        hasOverflow(uint64_t index)
-#if defined(__clang__)
-            const // if this function is not static, make it const
-#endif
-    {
-        assert(index < 64);
-        // A) get the value at the correct bit
-        uint64_t maskIndex =
-            ((1ull << (63 - index)) & hasOverflowBits) >> (63 - index);
-        // B) return the mask
-        return overflowMasks[maskIndex];
-    }
 
     /**
      * Encode the letter with charIndex at place index in the text into the
@@ -100,35 +57,16 @@ class EncodedText {
      */
     void encodeLetter(const uint64_t charIndex, const uint64_t index) {
 
-        uint64_t bits = charIndex;
-
-        // A) find word index of first bit
-        uint64_t w = (index * B) / 64;
-
-        // B) find bit index of first bit
-        uint64_t b = (index * B) % 64;
-
-        // C) split bits in bits for w1 and bits for w2
-
-        // find the mask for the bits that are in the second word
-        uint64_t mask = hasOverflow(b) & ((-1ull) ^ (-1ull << (B - (64 - b))));
-
-        // create the bits to be set in the second word
-        uint64_t bits2 = bits & mask;
-
-        // indicates the number of bits in the next word
-        uint64_t maskSize = __builtin_popcountll(mask);
-        // shift the bits of 1st word to the right (shift out bits for 2nd word)
-        bits >>= maskSize;
-
-        // D) add bits to word 1
-        uint64_t startLocation = 64 - B + maskSize;
-        uint64_t shift = startLocation - b;
-        encodedText[w] |= (bits << shift);
-
-        // E) add bits to word 2 (in case of overflow)
-        uint64_t shift2 = 64 - maskSize;
-        encodedText[w + 1] |= (bits2 << shift2);
+        const uint64_t w = (index * B) / 64;
+        const uint64_t b = (index * B) % 64;
+        if (b + B <= 64) {
+            encodedText[w] |= charIndex << (64 - b - B);
+        } else {
+            // Only a symbol spanning two words needs a second access.
+            const uint64_t spill = b + B - 64;
+            encodedText[w] |= charIndex >> spill;
+            encodedText[w + 1] |= charIndex << (64 - spill);
+        }
     }
 
   public:
@@ -231,23 +169,13 @@ class EncodedText {
      * @param index the index to find the character of in the original text
      */
     uint64_t operator[](const uint64_t index) const {
-        // A) find word index of first bit of this symbol
-        uint64_t w = (index * B) / 64;
-
-        // B) find bit index of first bit of this symbol
-        uint64_t b = (index * B) % 64;
-
-        // C) get the bits of the symbol that are in the first word
-        uint64_t bits = (encodedText[w] & (bitmask >> b)) << b;
-
-        // D) get bitmask for bits that flow over into next word
-        uint64_t mask = hasOverflow(b) & ((-1ull) ^ (-1ull >> (B - (64 - b))));
-
-        // E) get bits in next word
-        uint64_t bitsNext = encodedText[w + 1] & mask;
-
-        return (bits >> (64 - B)) +
-               (bitsNext >> (64 - __builtin_popcountll(mask)));
+        const uint64_t w = (index * B) / 64;
+        const uint64_t b = (index * B) % 64;
+        uint64_t bits = encodedText[w] << b;
+        if (b + B > 64) {
+            bits |= encodedText[w + 1] >> (64 - b);
+        }
+        return bits >> (64 - B);
     }
 
     void set(const uint64_t index, const uint64_t charIndex) {
@@ -316,8 +244,5 @@ class EncodedText {
         encodedText.resize(((size * B) / 64) + 1);
     }
 };
-
-template <size_t S>
-const std::array<uint64_t, 2> EncodedText<S>::overflowMasks = {0ull, -1ull};
 
 #endif
