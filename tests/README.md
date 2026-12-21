@@ -1,5 +1,9 @@
 # Vanilla correctness tests
 
+Every pull request runs two Linux builds through GitHub Actions. The default
+32-bit position build requires zlib. The 64-bit position build disables zlib
+and skips the compression-specific checks.
+
 To run the tests locally from the repository root, use Python 3.8 or newer
 and enable the tests when configuring Vanilla.
 
