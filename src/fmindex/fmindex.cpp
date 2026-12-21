@@ -264,6 +264,14 @@ void FMIndex::inTextVerification(const vector<length_t>& startPos,
 
     assert(pattern.getDirection() == FORWARD);
 
+#if defined(__GNUC__) || defined(__clang__)
+    // Overlap random reference reads with verification matrix setup.
+    for (auto start : startPos) {
+        if (start < textLength)
+            __builtin_prefetch(text.data() + start);
+    }
+#endif
+
     // find the number of required zeros
     length_t nZeros = (fixedStartPos) ? 1 : 2 * maxED + 1;
     bool matrix64 = use64Matrix(nZeros, maxED);
