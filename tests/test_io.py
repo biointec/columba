@@ -79,6 +79,21 @@ class MapperIO(unittest.TestCase):
         alt = "G" if self.sequence[195] == "T" else "T"
         self.check_naive_suffix("hamming", self.sequence[175:195] + alt + self.sequence[196:225])
 
+    def test_edit_at_reference_ends(self):
+        # Without direct verification the index search must finish the
+        # alignment even when the branch has no DNA extension.
+        for start, offset in [(0, 2), (700, 97)]:
+            with self.subTest(start=start):
+                read = list(self.sequence[start:start + 100])
+                read[offset] = "C" if read[offset] == "A" else "A"
+                (self.work / "end.fa").write_text(">one\n" + "".join(read) + "\n")
+                run = self.map_reads("-f", "end.fa", "-a", "all", "-e", "4",
+                                     "-i", "0", "-o", "end.sam")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                sam = (self.work / "end.sam").read_text()
+                self.assertIn(f"\none\t0\tref\t{start + 1}\t", sam)
+                self.assertIn("\tNM:i:1\t", sam)
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

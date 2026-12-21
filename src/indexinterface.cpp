@@ -467,6 +467,17 @@ void IndexInterface::recApproxMatchEdit(
                          bpED->at(0, p.size()));
     }
 
+    // At a reference boundary there may be no DNA extension to finish
+    // the cluster. Process the final column before leaving this branch.
+    auto extend = [&](const FMPos& pos) {
+        const auto pending = stack.size();
+        extendFMPos(pos, stack, counters);
+        if (stack.size() == pending && bpED->inFinalColumn(pos.getDepth())) {
+            goDeeper(cluster, idx + 1, s, parts, occ, counters, descOther,
+                     initOther, {});
+        }
+    };
+
     if (!descendants.empty()) {
         // fill in the matrix for the descendants
 
@@ -496,11 +507,11 @@ void IndexInterface::recApproxMatchEdit(
         FMPos descPos(pair, descendants.back().getDepth());
 
         // push children of final descendant
-        extendFMPos(descPos, stack, counters);
+        extend(descPos);
 
     } else { // get the initial nodes to check
         FMPos startPos(startMatch.getRanges(), 0);
-        extendFMPos(startPos, stack, counters);
+        extend(startPos);
     }
 
 #ifndef RUN_LENGTH_COMPRESSION
@@ -529,7 +540,7 @@ void IndexInterface::recApproxMatchEdit(
             continue; // continue with next node
         }
 #endif // not  RUN_LENGTH_COMPRESSION
-        extendFMPos(currentNode, stack, counters);
+        extend(currentNode);
     }
 }
 
