@@ -46,7 +46,7 @@ thread_local vector<uint32_t> FMIndex::zerosBuffer(0, 2 * MAX_K + 1);
 // ----------------------------------------------------------------------------
 length_t FMIndex::findLF(length_t k) const {
 
-    const auto& pos = bwt[k];
+    const auto pos = forwardRepresentation.symbol(k);
     return counts[pos] + getNumberOfOcc(pos, k);
 }
 
@@ -98,17 +98,6 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
 
     // read FMIndex specific files
     stringstream ss;
-    if (verbose) {
-
-        // read the BWT
-        ss << "Reading " << baseFile << ".bwt"
-           << "...";
-        logger.logInfo(ss);
-    }
-
-    if (!bwt.read(baseFile + ".bwt")) {
-        throw runtime_error("Cannot open file: " + baseFile + ".bwt");
-    }
     if (verbose) {
 
         // read the baseFile occurrence table
@@ -443,8 +432,8 @@ SARangePair FMIndex::getRangeOfSingleChar(char c) const {
         return SARangePair(SARange(counts[i], counts[i + 1]),
                            SARange(counts[i], counts[i + 1]));
     }
-    return SARangePair(SARange(counts[i], bwt.size()),
-                       SARange(counts[i], bwt.size()));
+    return SARangePair(SARange(counts[i], textLength),
+                       SARange(counts[i], textLength));
 }
 
 // ----------------------------------------------------------------------------
