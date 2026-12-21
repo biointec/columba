@@ -1105,8 +1105,6 @@ std::unique_ptr<Reader> createReader(const Parameters& params) {
         if (params.doTrim) {
             reader->setTrimming(params.trimStart, params.trimEnd);
         }
-        size_t targetChunk = 64 * 1;
-        reader->startReaderThread(targetChunk, params.nThreads);
         return reader;
     } catch (const std::exception& e) {
         logger.logError("Problem with reading the reads file(s): " +
@@ -1212,6 +1210,8 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
 
         std::vector<std::thread> workers(params.nThreads);
         length_t maxOrIdentity = params.getMaxOrIdentity();
+        const size_t targetChunk = 64;
+        reader.startReaderThread(targetChunk, params.nThreads);
 
         if (params.sMode == SINGLE_END) {
             startSingleEndWorkers(workers, reader, writer, strategy,
@@ -1295,14 +1295,8 @@ int main(int argc, char* argv[]) {
     // set logger verbosity
     logger.setVerbose(params.verbose);
 
-    std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
-    if (!writerPtr) {
-        return EXIT_FAILURE;
-    }
-
     std::unique_ptr<Reader> readerPtr = createReader(params);
     if (!readerPtr) {
-        writerPtr.reset();
         return EXIT_FAILURE;
     }
 
@@ -1322,6 +1316,13 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<SearchStrategy> strategy =
         createSearchStrategy(params, *indexPtr);
     if (!strategy) {
+        return EXIT_FAILURE;
+    }
+
+    // Opening the writer truncates any existing output. Validate the
+    // reads, index and search strategy before starting either I/O thread.
+    std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
+    if (!writerPtr) {
         return EXIT_FAILURE;
     }
 

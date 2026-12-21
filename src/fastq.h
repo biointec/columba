@@ -33,6 +33,7 @@
 #include <condition_variable> // for condition_variable
 #include <ctype.h>            // for toupper
 #include <deque>              // for deque
+#include <fstream>            // for ifstream
 #include <functional>         // for bind, function, _1
 #include <memory>             // for allocator_traits<>::value_type
 #include <mutex>              // for mutex, lock_guard
@@ -607,8 +608,7 @@ class OutputWriter {
     size_t maxNumChunks; // the maximum no. of unprocessed chunks stored in the
                          // writer
     std::thread wThread; // thread to write to disk
-    std::string headerFile; // The file to get the info about the index for
-                            // the header from
+    std::ifstream header; // Reference sequence names for the SAM header
     std::string commandLineParameters; // The command line parameters with
                                        // which the program was started
     const SequencingMode sMode; // The sequencing mode (paired- or single-end)

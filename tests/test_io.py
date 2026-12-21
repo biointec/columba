@@ -22,8 +22,8 @@ class MapperIO(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def map_reads(self, *args):
-        return subprocess.run([BUILD / "columba", "-r", "ref", *args],
+    def map_reads(self, *args, index="ref"):
+        return subprocess.run([BUILD / "columba", "-r", index, *args],
                               cwd=self.work, capture_output=True, timeout=10)
 
     def test_ordered_shutdown(self):
@@ -49,6 +49,15 @@ class MapperIO(unittest.TestCase):
         lines = (self.work / "pairs.sam").read_text().splitlines()
         ids = [line.split("\t")[0] for line in lines if not line.startswith("@")]
         self.assertEqual(ids, [name for name in names for _ in range(2)])
+
+    def test_startup_failure_preserves_output(self):
+        output = self.work / "prior.sam"
+        output.write_bytes(b"previous results")
+        for reads, index in [("missing.fa", "ref"), ("ref.fa", "missing")]:
+            with self.subTest(reads=reads, index=index):
+                run = self.map_reads("-f", reads, "-o", output, index=index)
+                self.assertGreater(run.returncode, 0)
+                self.assertEqual(output.read_bytes(), b"previous results")
 
 
 if __name__ == "__main__":

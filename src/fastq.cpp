@@ -262,11 +262,20 @@ Reader::Reader(const string& filename1, const string& filename2)
 
     fastq1 = (fileType1 == FASTQ || fileType1 == FASTQ_GZ);
 
+    if (pairedEnd)
+        tie(fileType2, baseFilename2) = getFileType(filename2);
+
+#ifndef HAVE_ZLIB
+    if (fileType1 == FASTA_GZ || fileType1 == FASTQ_GZ ||
+        fileType2 == FASTA_GZ || fileType2 == FASTQ_GZ) {
+        throw runtime_error("Software was compiled without zlib support");
+    }
+#endif
+
     // no second file specified, assume single-ended reads
     if (!pairedEnd)
         return;
 
-    tie(fileType2, baseFilename2) = getFileType(filename2);
     if (fileType2 == UNKNOWN_FT) {
         string msg = "don't know how to open file: \"" + filename2 +
                      "\"\nExpected one of the following extensions: "
@@ -459,7 +468,7 @@ OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                            const string& commandLineParameters,
                            const SequencingMode& sequencingMode, bool reorder)
     : writeFile(writeFile), fileType(UNKNOWN_FT), reorder(reorder),
-      headerFile(headerFile), commandLineParameters(commandLineParameters),
+      commandLineParameters(commandLineParameters),
       sMode(sequencingMode), lastLogTime(chrono::high_resolution_clock::now()),
       startTime(chrono::high_resolution_clock::now()) {
 
@@ -490,6 +499,12 @@ OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                      "\"\nExpected one of the following extensions: "
                      ".sam or .sam.gz\n";
         throw runtime_error(msg);
+    }
+
+    if (fileType == SAM || fileType == SAM_GZ) {
+        header.open(headerFile, ios::binary);
+        if (!header)
+            throw runtime_error("Unable to open the header file " + headerFile);
     }
 }
 
@@ -582,16 +597,11 @@ void OutputWriter::writerThread() {
         writeSeq.writeLine("@PG\tID:Columba" + getVersionString() +
                            "\tPN:Columba\tCL:" + commandLineParameters + "\n");
 
-        ifstream ifs(headerFile, ios::binary);
-
-        if (!ifs) {
-            logger.logError("Unable to open the header file\n");
-        } else {
-            string line;
-            while (getline(ifs, line)) {
-                writeSeq.writeLine(line + "\n");
-            }
+        string line;
+        while (getline(header, line)) {
+            writeSeq.writeLine(line + "\n");
         }
+        header.close();
     } else {
         if (sMode == SINGLE_END) {
             writeSeq.writeLine("ReadID\tHits\n");
