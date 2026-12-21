@@ -308,7 +308,13 @@ class BitParallelED : public IBitParallelED {
   private:
     static const uint32_t WORD_SIZE =
         sizeof(WordType) * 8;                         ///< word size in bits
-    static const uint32_t BLOCK_SIZE = WORD_SIZE / 2; ///< block size in bits
+#ifdef RUN_LENGTH_COMPRESSION
+    static const uint32_t BLOCK_SIZE = WORD_SIZE / 2;
+#else
+    // Shifting every eight rows leaves 37 first-column bits in a 64-bit
+    // word, enough for in-text verification through k = 12 (3k + 1).
+    static const uint32_t BLOCK_SIZE = WORD_SIZE == 64 ? 8 : 64;
+#endif
     ///< maximum supported edit distance
     static const uint32_t MATRIX_MAX_ED = (WORD_SIZE - BLOCK_SIZE - 2) / 3;
     ///< number of leftmost bits (= max size of first column)
@@ -651,7 +657,7 @@ class BitParallelED : public IBitParallelED {
     bool onlyVerticalGapsLeft(uint32_t i) const override final {
         assert(i < m);
 
-        if (i + LEFT < n) // if the column n is not yet reached on row i
+        if (!inFinalColumn(i))
             return false;
 
         const uint32_t b = i / BLOCK_SIZE;

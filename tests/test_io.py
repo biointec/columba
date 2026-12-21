@@ -61,6 +61,20 @@ class MapperIO(unittest.TestCase):
                          {(f"r{i}", "ref", "1") for i in range(4)} |
                          {("r4", "*", "0")})
 
+    def test_edit_matrix_widths(self):
+        # The same alignment crosses the 64/128-bit verification threshold.
+        read = list(self.sequence[120:271])
+        for i in range(7, 150, 12):
+            read[i] = "C" if read[i] == "A" else "A"
+        (self.work / "long.fa").write_text(">one\n" + "".join(read) + "\n")
+        for k in (12, 13):
+            run = self.map_reads("-f", "long.fa", "-a", "all", "-e", str(k),
+                                 "-o", "long.sam")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            sam = (self.work / "long.sam").read_text()
+            self.assertIn("\none\t0\tref\t121\t", sam)
+            self.assertIn("\tNM:i:12\t", sam)
+
     def check_naive_suffix(self, metric, read):
         (self.work / "suffix.fa").write_text(f">one\n{read}\n")
         for threshold in ("0", "4"):
