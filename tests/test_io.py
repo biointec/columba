@@ -47,6 +47,20 @@ class MapperIO(unittest.TestCase):
     def test_truncated_names(self):
         self.check_truncated_index(".sna")
 
+    def check_naive_suffix(self, metric, read):
+        (self.work / "suffix.fa").write_text(f">one\n{read}\n")
+        for threshold in ("0", "4"):
+            run = self.map_reads("-f", "suffix.fa", "-S", "naive", "-m", metric,
+                                 "-a", "all", "-e", "2", "-i", threshold,
+                                 "-o", "suffix.sam")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            sam = (self.work / "suffix.sam").read_text()
+            self.assertIn("\none\t0\tref\t176\t", sam)
+            self.assertIn("\tNM:i:1\t", sam)
+
+    def test_naive_edit_suffix(self):
+        self.check_naive_suffix("edit", self.sequence[175:195] + self.sequence[196:225])
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

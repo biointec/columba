@@ -1126,15 +1126,13 @@ void IndexInterface::approxMatchesNaive(const std::string& pattern,
 
 #ifndef RUN_LENGTH_COMPRESSION // check for in-text verification
         if (currentNode.getRanges().width() <= getSwitchPoint()) {
-            // crossing-over to in-text verification
-            // convert node to an occurrence in the text with the
-            // correct edit distance
-            const auto& startPos =
-                getBeginPositions(currentNode.getRanges().getRangeSA(), 0, 0);
-
+            // Backward search located a suffix ending at pos + row.
+            // A full match can span pattern.size() +/- maxED characters.
+            const length_t startDiff = pattern.size() + maxED - row;
+            const auto& startPos = getBeginPositions(
+                currentNode.getRanges().getRangeSA(), startDiff);
             inTextVerification(startPos, maxED, 0, occurrences, counters,
-                               {pattern, FORWARD},
-                               true); // naive search is forward only
+                               {pattern, FORWARD}, false);
             continue;
         }
 #endif // end non RLC
