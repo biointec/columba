@@ -197,7 +197,6 @@ class SearchStrategy {
     bool discordantAllowed = false; // whether discordant alignments are allowed
     length_t nDiscordantPairs = 100000; // number of discordant pairs allowed
 
-    length_t count = 0;
     // ----------------------------------------------------------------------------
     // PROTECTED FUNCTIONS
     // ----------------------------------------------------------------------------
