@@ -1,6 +1,7 @@
 """Run with python3 tests/test_io.py build_Vanilla."""
 
 import gzip
+import os
 import random
 import signal
 import subprocess
@@ -147,6 +148,54 @@ class MapperIO(unittest.TestCase):
         self.assertGreater(run.returncode, 0)
         self.assertNotIn(b"Finished writing", run.stdout)
 
+    def test_invalid_reads_preserve_output(self):
+        valid = f"@one\n{self.sequence[:50]}\n+\n{'I' * 50}\n"
+        reads = self.work / "late.fq"
+        # Fail both before any valid record and after multiple worker batches.
+        for count in (0, 5000):
+            reads.write_text(valid * count + "@bad\nAC\n+\nI\n")
+            for name in ("prior.sam", "prior.rhs", "prior.sam.gz", "prior.rhs.gz"):
+                with self.subTest(count=count, name=name):
+                    output = self.work / name
+                    output.write_bytes(b"previous results")
+                    before = set(self.work.iterdir())
+                    run = self.map_reads("-f", reads, "-o", output, "-R", "-t", "4")
+                    if b"without zlib support" in run.stdout + run.stderr:
+                        self.skipTest("build lacks zlib")
+                    self.assertGreater(run.returncode, 0)
+                    self.assertEqual(output.read_bytes(), b"previous results")
+                    self.assertEqual(set(self.work.iterdir()), before)
+                    self.assertNotIn(b"Finished writing", run.stdout)
+
+    def test_success_replaces_output(self):
+        reads = self.work / "replace.fa"
+        reads.write_text(f">one\n{self.sequence[:50]}\n")
+        for name, opener in [("replace.sam", open), ("replace.sam.gz", gzip.open)]:
+            with self.subTest(name=name):
+                output = self.work / name
+                output.write_bytes(b"previous results")
+                before = set(self.work.iterdir())
+                run = self.map_reads("-f", reads, "-o", output)
+                if b"without zlib support" in run.stdout + run.stderr:
+                    self.skipTest("build lacks zlib")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                with opener(output, "rt") as stream:
+                    self.assertIn("\none\t0\tref\t1\t", stream.read())
+                self.assertEqual(set(self.work.iterdir()), before)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX symlinks")
+    def test_output_symlink(self):
+        target = self.work / "private.sam"
+        target.write_bytes(b"previous results")
+        target.chmod(0o600)
+        link = self.work / "link.sam"
+        link.symlink_to(target.name)
+        run = self.map_reads("-f", "ref.fa", "-o", link)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(target.read_bytes().startswith(b"@HD"))
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
     @unittest.skipUnless(hasattr(signal, "SIGXFSZ"), "requires POSIX file limits")
     def test_output_size_limit(self):
         import resource
@@ -161,12 +210,13 @@ class MapperIO(unittest.TestCase):
                 "".join(f">r{i}\n{self.sequence[:50]}\n" for i in range(count)))
             for output in ("limit.sam", "limit.sam.gz"):
                 with self.subTest(count=count, output=output):
+                    (self.work / output).write_bytes(b"previous results")
                     run = self.map_reads("-f", "limit.fa", "-o", output,
                                          "-R", "-t", "4", preexec_fn=limit_output)
                     if b"without zlib support" in run.stdout + run.stderr:
                         self.skipTest("build lacks zlib")
                     self.assertGreater(run.returncode, 0)
-                    self.assertEqual((self.work / output).stat().st_size, 64)
+                    self.assertEqual((self.work / output).read_bytes(), b"previous results")
                     self.assertNotIn(b"Finished writing", run.stdout)
 
     def test_crlf_inputs(self):
@@ -190,6 +240,47 @@ class MapperIO(unittest.TestCase):
                 row, = [line.split("\t") for line in lines if line and line[0] != "@"]
                 self.assertEqual([row[i] for i in (0, 2, 3, 5, 9, 10)],
                                  ["one", "ref", "176", "50M", seq, qual])
+
+    def test_damaged_gzip_reads(self):
+        record = f"@one\n{self.sequence[:50]}\n+\n{'I' * 50}\n".encode()
+        data = gzip.compress(record)
+        bad_crc = bytearray(data)
+        bad_crc[-8] ^= 1
+        path = self.work / "damaged.fq.gz"
+        path.write_bytes(data + data)
+        run = self.map_reads("-f", path, "-o", "valid.sam")
+        if b"without zlib support" in run.stdout + run.stderr:
+            self.skipTest("build lacks zlib")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((self.work / "valid.sam").read_bytes().count(b"\none\t"), 2)
+
+        for label, contents in [("footer", data[:-6]), ("CRC", bad_crc),
+                                ("second member", data + data[:-1])]:
+            with self.subTest(damage=label):
+                path.write_bytes(contents)
+                run = self.map_reads("-f", path, "-o", "damaged.sam")
+                self.assertGreater(run.returncode, 0)
+                self.assertIn(path.name.encode(), run.stdout + run.stderr)
+                self.assertFalse((self.work / "damaged.sam").exists())
+
+        # A late error on the second mate must also prevent publication.
+        first = self.work / "first.fq"
+        first.write_bytes(record * 5000)
+        path.write_bytes(gzip.compress(first.read_bytes())[:-6])
+        output = self.work / "paired.sam"
+        output.write_bytes(b"previous results")
+        run = self.map_reads("-f", first, "-F", path, "-R", "-t", "4", "-o", output)
+        self.assertGreater(run.returncode, 0)
+        self.assertIn(path.name.encode(), run.stdout + run.stderr)
+        self.assertEqual(output.read_bytes(), b"previous results")
+
+    def test_truncated_gzip_reference(self):
+        path = self.work / "truncated.fa.gz"
+        path.write_bytes(gzip.compress((self.work / "ref.fa").read_bytes())[:-6])
+        run = subprocess.run([BUILD / "columba_build", "-r", "broken", "-f", path],
+                             cwd=self.work, capture_output=True, timeout=10)
+        self.assertGreater(run.returncode, 0)
+        self.assertIn(path.name.encode(), run.stdout + run.stderr)
 
     def test_malformed_fastq(self):
         for record in ("@r\nAC\n+\n", "@r\nAC\n+\nI\n", "@r\nAC\n-\nII\n",
@@ -221,6 +312,29 @@ class MapperIO(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 with opener(self.work / name, "rt") as output:
                     self.assertIn("\none\t0\tref\t1\t", output.read())
+
+    def test_rhs_record_boundaries(self):
+        shared = self.sequence[:50]
+        unique = self.sequence[100:150]
+        (self.work / "rhs.fa").write_text(
+            f">first\n{self.sequence}\n>second\n{shared}{self.sequence[300:]}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "rhs", "-f", "rhs.fa"],
+                       cwd=self.work, check=True, stdout=subprocess.PIPE, timeout=30)
+        (self.work / "rhs_reads.fa").write_text(
+            f">multi\n{shared}\n>missing\n{'A' * 50}\n>single\n{unique}\n")
+        expected = ("ReadID\tHits\n"
+                    "multi\t(first,0);(second,0)\n"
+                    "missing\t*\n"
+                    "single\t(first,0)\n")
+        for name, opener in [("out.rhs", open), ("out.rhs.gz", gzip.open)]:
+            with self.subTest(name=name):
+                run = self.map_reads("-f", "rhs_reads.fa", "-I", "100", "-R",
+                                     "-t", "4", "-o", name, index="rhs")
+                if b"without zlib support" in run.stdout + run.stderr:
+                    self.skipTest("build lacks zlib")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                with opener(self.work / name, "rt") as output:
+                    self.assertEqual(output.read(), expected)
 
     def test_sam_sort_order(self):
         (self.work / "unsorted.fa").write_text(

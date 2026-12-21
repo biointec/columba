@@ -528,7 +528,7 @@ class TextOcc {
      */
     static TextOcc createUnmappedRHSOccurrenceSE(const ReadBundle& bundle) {
         TextOcc t; // default constructor
-        t.outputLine = bundle.getSeqID() + "\t*";
+        t.outputLine = bundle.getSeqID() + "\t*\n";
         return t;
     }
 
@@ -680,11 +680,7 @@ class TextOcc {
     }
 
     /**
-     * Generates the SAM line for this occurrence, given that this is the
-     * first occurrence. The other alignments are put in the XA tag.
-     * @param bundle the read bundle with info about this sequence
-     * @param otherMatches The other matches.
-     * @param seqNames the vector with all the reference sequence names
+     * Generate one RHS record with all hits for this read on the same line.
      */
     void
     generateRHSSingleEnd(const ReadBundle& bundle,
@@ -696,6 +692,7 @@ class TextOcc {
         for (auto it = otherMatchesBegin; it != otherMatchesEnd; ++it) {
             outputLine += ";" + it->getRHS(seqNames);
         }
+        outputLine += '\n';
     }
 
     std::string getRHS(const std::vector<std::string>& seqNames) const {

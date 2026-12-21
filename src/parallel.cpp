@@ -1223,6 +1223,7 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
                        " mapping threads finished mapping in " +
                        std::to_string(elapsed.count()) + "s");
 
+        // Only publish the staged output if all input was read successfully.
         reader.joinReaderThread();
         writer.joinWriterThread();
     } catch (const std::exception& e) {
@@ -1314,8 +1315,7 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
-    // Starting the writer truncates any existing output. Validate the
-    // reads, index and search strategy before starting either I/O thread.
+    // Validate the reads, index and search strategy before starting I/O.
     std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
     if (!writerPtr) {
         return EXIT_FAILURE;

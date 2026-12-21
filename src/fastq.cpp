@@ -381,6 +381,10 @@ void Reader::readerThread() {
                 blockCounter = 0;        // Reset block counter after processing
             }
         }
+        // Propagate deferred gzip errors before declaring the input complete.
+        file1.close();
+        if (pairedEnd)
+            file2.close();
     } catch (...) {
         logger.logDeveloper("Reader thread caught an exception");
         exceptionPtr = current_exception();
@@ -461,7 +465,8 @@ void Reader::joinReaderThread() {
 OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                            const string& commandLineParameters,
                            const SequencingMode& sequencingMode, bool reorder)
-    : writeFile(writeFile), fileType(getOutputFileType(writeFile)),
+    : writeFile(writeFile), destination(writeFile),
+      fileType(getOutputFileType(writeFile)),
       reorder(reorder), commandLineParameters(commandLineParameters),
       sMode(sequencingMode), lastLogTime(chrono::high_resolution_clock::now()),
       startTime(chrono::high_resolution_clock::now()) {
@@ -503,6 +508,8 @@ void OutputWriter::joinWriterThread() {
     outputChunks.clear();
     if (writerError)
         rethrow_exception(writerError);
+    destination.commit();
+    logger.logInfo("Finished writing to output file: " + writeFile);
 }
 
 void OutputWriter::commitChunk(OutputChunk& chunk) {
@@ -567,7 +574,7 @@ void OutputWriter::logProcess(length_t processedRecords, bool alwaysLog) {
 
 void OutputWriter::writerThread() {
     SeqFile writeSeq(fileType == SAM_GZ || fileType == RHS_GZ);
-    writeSeq.open(writeFile, WRITE);
+    destination.open(writeSeq);
 
     bool isSAM = (fileType == SAM || fileType == SAM_GZ);
 
@@ -706,7 +713,6 @@ void OutputWriter::writerThread() {
     writeSeq.close();
 
     logProcess(processedRecords, true);
-    logger.logInfo("Finished writing to output file: " + writeFile);
 
     // add dropped unique matches
     counters.inc(Counters::TOTAL_UNIQUE_MATCHES,
