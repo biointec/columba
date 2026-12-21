@@ -3669,11 +3669,6 @@ class ColumbaSearchStrategy : public MinUSearchStrategy {
 class DynamicColumbaStrategy : public MultipleSchemesStrategy {
 
   private:
-    const static std::vector<Search> getMidSearch2() {
-        return {Search::makeSearch({2, 1, 0}, {0, 1, 1}, {0, 2, 2}, 0),
-                Search::makeSearch({1, 2, 0}, {0, 0, 0}, {0, 1, 2}, 1),
-                Search::makeSearch({0, 1, 2}, {0, 0, 2}, {0, 1, 2}, 2)};
-    }
     // keep the middle search schemes for even k
 
     const static std::vector<Search> getMidSearch4() {
@@ -3729,7 +3724,6 @@ class DynamicColumbaStrategy : public MultipleSchemesStrategy {
         ColumbaSearchStrategy columbaStrategy(index, p, metric, mode, sMode);
         auto instance = new DynamicColumbaStrategy(&columbaStrategy);
 
-        instance->addScheme(SearchScheme(getMidSearch2(), 2));
         instance->addScheme(SearchScheme(getMidSearch4(), 4));
         SearchScheme scheme6 = SearchScheme(getMidSearch6(), 6);
         instance->addScheme(scheme6);
