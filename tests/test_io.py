@@ -28,6 +28,22 @@ class MapperIO(unittest.TestCase):
         return subprocess.run([BUILD / "columba", "-r", index, *args],
                               cwd=self.work, capture_output=True, timeout=10, **options)
 
+    def check_truncated_index(self, suffix):
+        path = self.work / ("ref" + suffix)
+        original = path.read_bytes()
+        (self.work / "query.fa").write_text(f">one\n{self.sequence[:50]}\n")
+        try:
+            for data in (original[:1], original[:-1]):
+                path.write_bytes(data)
+                run = self.map_reads("-f", "query.fa", "-o", "query.sam")
+                self.assertGreater(run.returncode, 0)
+                self.assertIn(path.name.encode(), run.stdout + run.stderr)
+        finally:
+            path.write_bytes(original)
+
+    def test_truncated_reference(self):
+        self.check_truncated_index(".txt.bin")
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

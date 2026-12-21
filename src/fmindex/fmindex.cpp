@@ -83,13 +83,16 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
     if (!inFile) {
         throw runtime_error("Error opening file for reading: " + textFile);
     }
-    // First, read the length of the text
-    inFile.read(reinterpret_cast<char*>(&textLength), sizeof(length_t));
-    logger.logDeveloper("Text length: " + to_string(textLength) +
-                        " characters");
-    // Then, read the text data itself
+    // The character counts already give the expected text length.
+    length_t storedLength;
+    if (!inFile.read(reinterpret_cast<char*>(&storedLength), sizeof(storedLength)) ||
+        storedLength != textLength || !textLength) {
+        throw runtime_error("Invalid reference length in " + textFile);
+    }
     text.resize(textLength);
-    inFile.read(&text[0], textLength);
+    if (!inFile.read(&text[0], textLength)) {
+        throw runtime_error("Incomplete reference text in " + textFile);
+    }
 
     inFile.close();
 
