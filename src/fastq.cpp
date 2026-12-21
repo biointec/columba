@@ -349,13 +349,12 @@ void Reader::readerThread() {
                     if (averageProcessingTime.count() > 0 &&
                         (averageProcessingTime < lowEndProcessingTime ||
                          averageProcessingTime > highEndProcessingTime)) {
-                        int multFactor =
-                            (midProcessingTime / averageProcessingTime);
-                        targetChunkSize *= multFactor;
-                        targetChunkSize = (targetChunkSize / 64) * 64;
-                        targetChunkSize =
-                            max(targetChunkSize,
-                                (size_t)1); // Ensure it's at least 1
+                        // Scale before dividing so a slow batch can shrink
+                        // without collapsing to one read per worker.
+                        const size_t scaled = targetChunkSize *
+                                              midProcessingTime.count() /
+                                              averageProcessingTime.count();
+                        targetChunkSize = max<size_t>(1, scaled / 64) * 64;
                         targetBlockSize =
                             targetChunkSize * numberOfWorkerThreads;
                         change = targetChunkSize != prevSize;
