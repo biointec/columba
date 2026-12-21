@@ -1,0 +1,37 @@
+name: Correctness
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  vanilla:
+    name: Vanilla (${{ matrix.config }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: 32-bit positions with zlib
+            options: -DTHIRTY_TWO=ON -DCMAKE_REQUIRE_FIND_PACKAGE_ZLIB=ON
+          - config: 64-bit positions without zlib
+            options: -DTHIRTY_TWO=OFF -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          ${{ matrix.options }}
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Run correctness tests
+        run: ctest --test-dir build --output-on-failure --no-tests=error
