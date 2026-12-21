@@ -22,6 +22,7 @@
 #include "bitvec.h"      // for Bitvec, Bitref
 #include "definitions.h" // for length_t, COLUMBA_BUILD_INDEX_TAG, COLUMBA_...
 #include "logger.h"      // for Logger, logger
+#include "seqfile.h"     // for FileType, SeqFile
 #include "util.h"        // for fileExists..
 
 #include <algorithm>  // for max, transform, equal, max_element, min_ele...
@@ -42,11 +43,6 @@
 #include "libsais64.h"
 #else
 #include "divsufsort64.h"
-#endif
-
-#ifdef HAVE_ZLIB
-#include "seqfile.h"
-#include <zlib.h> // for gzFile, gzopen, gzclose, gzread, gzwrite
 #endif
 
 #ifndef RUN_LENGTH_COMPRESSION
@@ -121,7 +117,7 @@ bool isGzipped(FileType fileType, const string& filename) {
 #ifndef HAVE_ZLIB
         // If the file is gzipped but zlib support is not available, throw an
         // error
-        throw runtime_error("Error: " + fastaFile +
+        throw runtime_error("Error: " + filename +
                             " is a gzipped FASTA file, but Columba was not "
                             "compiled with zlib support.");
 #else
