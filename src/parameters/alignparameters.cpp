@@ -118,7 +118,7 @@ class InTextOption : public ParameterOption {
 
     std::string getDescription() const override {
         return "In-text verification switch point. Should be a positive "
-               "integer. Default is 5.";
+               "integer. Default is 4.";
     }
 };
 
