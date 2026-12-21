@@ -142,6 +142,15 @@ class MapperIO(unittest.TestCase):
                 with opener(self.work / name, "rt") as output:
                     self.assertIn("\none\t0\tref\t1\t", output.read())
 
+    def test_sam_sort_order(self):
+        (self.work / "unsorted.fa").write_text(
+            f">z\n{self.sequence[:50]}\n>a\n{self.sequence[50:100]}\n")
+        for flags in ([], ["-R"]):
+            run = self.map_reads("-f", "unsorted.fa", "-o", "unsorted.sam", *flags)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            header = (self.work / "unsorted.sam").read_text().splitlines()[0]
+            self.assertIn("SO:unsorted", header.split("\t"))
+
 
 if __name__ == "__main__":
     BUILD = Path(sys.argv.pop(1)).resolve()

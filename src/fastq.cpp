@@ -573,9 +573,8 @@ void OutputWriter::writerThread() {
 
     // write the  headers
     if (isSAM) {
-        writeSeq.writeLine("@HD\tVN:1.6\tSO:queryname\n");
-
-       
+        // Reordering preserves input order, which can be arbitrary.
+        writeSeq.writeLine("@HD\tVN:1.6\tSO:unsorted\n");
         writeSeq.writeLine("@PG\tID:Columba" + getVersionString() +
                            "\tPN:Columba\tCL:" + commandLineParameters + "\n");
 
