@@ -67,21 +67,15 @@ bool SequenceRecord::readFromFileFASTQ(SeqFile& inputFile) {
                            " doesn't appear to be in FastQ format");
     }
     inputFile.getLine(seqID);
-    if (!seqID.empty() && seqID.back() == '\n')
-        seqID.pop_back();
 
     // read the actual read
     inputFile.getLine(read);
-    if (!read.empty() && read.back() == '\n')
-        read.pop_back();
 
     // read the + line
     string dummy;
     inputFile.getLine(dummy);
     // read the quality scores
     inputFile.getLine(qual);
-    if (!qual.empty() && qual.back() == '\n')
-        qual.pop_back();
 
     cleanUpRecord();
     ReadBundle::makeReverseComplement();
@@ -121,8 +115,6 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
         throw ios::failure("File " + inputFile.getFileName() +
                            " doesn't appear to be in Fasta format");
     inputFile.getLine(seqID);
-    if (!seqID.empty() && seqID.back() == '\n')
-        seqID.pop_back();
 
     // read the actual read line by line until a new sequence identifier is
     // found or the end of the file is reached
@@ -133,8 +125,6 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
             break;
         }
         inputFile.getLine(line);
-        if (!line.empty() && line.back() == '\n')
-            line.pop_back();
         read += line;
     }
 

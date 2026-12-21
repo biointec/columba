@@ -1,5 +1,6 @@
 """Run with python3 tests/test_io.py build_Vanilla."""
 
+import gzip
 import random
 import signal
 import subprocess
@@ -87,6 +88,28 @@ class MapperIO(unittest.TestCase):
                     self.assertGreater(run.returncode, 0)
                     self.assertEqual((self.work / output).stat().st_size, 64)
                     self.assertNotIn(b"Finished writing", run.stdout)
+
+    def test_crlf_inputs(self):
+        (self.work / "windows.fa").write_bytes(
+            f">ref\r\n{self.sequence[:200]}\r\n{self.sequence[200:]}\r\n".encode())
+        subprocess.run([BUILD / "columba_build", "-r", "windows", "-f", "windows.fa"],
+                       cwd=self.work, check=True, stdout=subprocess.PIPE, timeout=30)
+        seq = self.sequence[175:225]
+        quality = "I" * len(seq)
+        fastq = f"@one\r\n{seq}\r\n+\r\n{quality}\r\n".encode()
+        fasta = f">one\r\n{seq[:25]}\r\n{seq[25:]}\r\n".encode()
+        for name, data, qual in [("one.fa", fasta, "*"), ("one.fq", fastq, quality),
+                                 ("one.fq.gz", gzip.compress(fastq), quality)]:
+            with self.subTest(name=name):
+                (self.work / name).write_bytes(data)
+                run = self.map_reads("-f", name, "-o", "one.sam", index="windows")
+                if b"without zlib support" in run.stdout + run.stderr:
+                    self.skipTest("build lacks zlib")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                lines = (self.work / "one.sam").read_bytes().decode().split("\n")
+                row, = [line.split("\t") for line in lines if line and line[0] != "@"]
+                self.assertEqual([row[i] for i in (0, 2, 3, 5, 9, 10)],
+                                 ["one", "ref", "176", "50M", seq, qual])
 
 
 if __name__ == "__main__":

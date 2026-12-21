@@ -448,11 +448,16 @@ class SeqFile {
     }
 
     /**
-     * Read a line from file
+     * Read a line without its LF or CRLF terminator.
      * @param line Line that was read (empty if failed)
      */
     void getLine(std::string& line) {
         rfHandler->getLine(line);
+        if (!line.empty() && line.back() == '\n') {
+            line.pop_back();
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+        }
     }
 
     /**

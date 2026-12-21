@@ -205,12 +205,8 @@ void concatenateAndTransform(const std::string& fastaFile,
     while (file.good()) {
         file.getLine(line);
 
-        if (line.empty() || (line.size() == 1 && line[0] == '\n'))
+        if (line.empty())
             continue; // Skip empty lines
-
-        // pop back the new line character
-        if (line.back() == '\n')
-            line.pop_back();
 
         if (line[0] == '>') { // Sequence name line
 
