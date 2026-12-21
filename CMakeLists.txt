@@ -428,6 +428,22 @@ if(RUN_LENGTH_COMPRESSION)
     endif()
 endif()
 
+# ---- Vanilla regression tests ----
+
+if(NOT RUN_LENGTH_COMPRESSION)
+    option(BUILD_TESTING "Build and register the Vanilla regression tests" OFF)
+    if(BUILD_TESTING)
+        enable_testing()
+        find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+
+        add_executable(test_encodedtext tests/test_encodedtext.cpp)
+        add_test(NAME encodedtext COMMAND test_encodedtext)
+        add_test(NAME mapper_io
+                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_io.py"
+                         "$<TARGET_FILE_DIR:columba>" -v)
+    endif()
+endif()
+
 # ---- Installation ----
 
 # Install targets to the bin directory
