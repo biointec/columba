@@ -241,7 +241,7 @@ if(THIRTY_TWO)
     FetchContent_Declare(
     libsais
     GIT_REPOSITORY https://github.com/IlyaGrebnov/libsais.git
-    GIT_TAG v2.8.5
+    GIT_TAG v2.12.3
     )
     FetchContent_MakeAvailable(libsais)
     target_link_libraries(columba_build libsais)
