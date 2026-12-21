@@ -2055,11 +2055,9 @@ int main(int argc, char* argv[]) {
             }
         }
         processFastaFiles(params);
-    } catch (const std::bad_alloc& e) {
-        logger.logDeveloper("Memory allocation failed. Does your system have "
-                            "enough memory?");
-        // Do specific handling for memory allocation failure
-
+    } catch (const std::bad_alloc&) {
+        logger.logError("Insufficient memory to construct the index.");
+        return EXIT_FAILURE;
     } catch (const std::exception& e) {
         logger.logError("Fatal: " + string(e.what()));
 
