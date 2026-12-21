@@ -47,6 +47,20 @@ class MapperIO(unittest.TestCase):
     def test_truncated_names(self):
         self.check_truncated_index(".sna")
 
+    def test_exact_seed(self):
+        reads = [self.sequence[:n] for n in (9, 10, 11, 50)]
+        reads.append(reads[-1][:-1] + "N")
+        (self.work / "exact.fa").write_text(
+            "".join(f">r{i}\n{seq}\n" for i, seq in enumerate(reads)))
+        run = self.map_reads("-f", "exact.fa", "-I", "100", "-K", "10",
+                             "-o", "exact.sam")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = [r.split("\t") for r in (self.work / "exact.sam").read_text()
+                .splitlines() if not r.startswith("@")]
+        self.assertEqual({(r[0], r[2], r[3]) for r in rows},
+                         {(f"r{i}", "ref", "1") for i in range(4)} |
+                         {("r4", "*", "0")})
+
     def check_naive_suffix(self, metric, read):
         (self.work / "suffix.fa").write_text(f">one\n{read}\n")
         for threshold in ("0", "4"):

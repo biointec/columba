@@ -967,6 +967,15 @@ void IndexInterface::exactMatchesOutput(const string& s, Counters& counters,
 
     length_t i = s.size();
 
+#ifndef RUN_LENGTH_COMPRESSION
+    // Reuse the suffix interval already computed by populateTable().
+    if (wordSize && i >= wordSize) {
+        i -= wordSize;
+        range = lookUpInKmerTable(Substring(&s, i, s.size())).getRangeSA();
+        if (range.empty())
+            return;
+    }
+#endif
     for (; i-- > 0;) {
         const auto& c = s[i];
         auto pos = sigma.c2i(c);
