@@ -598,6 +598,7 @@ class OutputChunk {
 class OutputWriter {
   private:
     std::string writeFile; // The file to write to
+    OutputDestination destination;
     FileType fileType;     // The type of the writeFile
     bool reorder = false;  // whether we keep the original order
     size_t maxNumChunks; // the maximum no. of unprocessed chunks stored in the
@@ -689,7 +690,7 @@ class OutputWriter {
         outputSpace.notify_all();
     }
     /**
-     * Join the writer thread
+     * Join and publish the output after the reader has joined successfully.
      */
     void joinWriterThread();
 

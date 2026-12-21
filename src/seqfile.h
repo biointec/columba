@@ -106,6 +106,9 @@ class ReadFileHandler {
     virtual void open(const std::string& filename,
                       ReadFileMode mode = READ) = 0;
 
+    // Take ownership of an exclusively created output descriptor on success.
+    virtual bool openOutput(int fd) = 0;
+
     /**
      * Check if the input is still valid
      * @return True of false
@@ -194,6 +197,7 @@ class RegularReadFileHandler : public ReadFileHandler {
      * @param mode Read (default) or write
      */
     void open(const std::string& filename, ReadFileMode mode = READ) override;
+    bool openOutput(int fd) override;
 
     /**
      * Check if the input is still valid
@@ -336,6 +340,7 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @return True upon success, false otherwise
      */
     void open(const std::string& filename, ReadFileMode mode) override;
+    bool openOutput(int fd) override;
 
     /**
      * Check if the input is still valid
@@ -475,6 +480,10 @@ class SeqFile {
         this->filename = filename;
     }
 
+    bool openOutput(int fd) {
+        return rfHandler->openOutput(fd);
+    }
+
     /**
      * Read a line without its LF or CRLF terminator.
      * @param line Line that was read (empty if failed)
@@ -549,6 +558,21 @@ class SeqFile {
     size_t estimateASCIISize() {
         return rfHandler->estimateASCIISize(filename);
     }
+};
+
+// Publish regular files only after both input and output have closed cleanly.
+class OutputDestination {
+    std::string destination;
+    std::string temporary;
+
+  public:
+    explicit OutputDestination(const std::string& path) : destination(path) {}
+    OutputDestination(const OutputDestination&) = delete;
+    OutputDestination& operator=(const OutputDestination&) = delete;
+    ~OutputDestination();
+
+    void open(SeqFile& stream);
+    void commit();
 };
 
 #endif
