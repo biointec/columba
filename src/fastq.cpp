@@ -290,6 +290,8 @@ void Reader::readerThread() {
         if (pairedEnd)
             file2.open(filename2);
 
+        // Keep the initial batch size as the unit for subsequent adjustments.
+        const size_t chunkUnit = targetChunkSize;
         // recheck the chunksize every 8 blocks to start
         size_t checkPoint = 8;
         size_t blockCounter = 0;
@@ -354,7 +356,8 @@ void Reader::readerThread() {
                         const size_t scaled = targetChunkSize *
                                               midProcessingTime.count() /
                                               averageProcessingTime.count();
-                        targetChunkSize = max<size_t>(1, scaled / 64) * 64;
+                        targetChunkSize =
+                            max<size_t>(1, scaled / chunkUnit) * chunkUnit;
                         targetBlockSize =
                             targetChunkSize * numberOfWorkerThreads;
                         change = targetChunkSize != prevSize;

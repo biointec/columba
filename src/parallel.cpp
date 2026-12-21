@@ -1202,7 +1202,7 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
         // A slow chunk can stall all workers when output must stay in
         // order. Buffer more completed chunks while the writer waits.
         const bool ordered = params.reorder && params.nThreads > 1;
-        const size_t targetChunk = 64;
+        const size_t targetChunk = ordered ? 128 : 64;
         const size_t capacity = ordered ? 8 * params.nThreads
                                         : (3 * params.nThreads) / 2;
         writer.start(max<size_t>(5, capacity), params.nThreads, reader);
