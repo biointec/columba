@@ -111,6 +111,15 @@ class MapperIO(unittest.TestCase):
                 self.assertEqual([row[i] for i in (0, 2, 3, 5, 9, 10)],
                                  ["one", "ref", "176", "50M", seq, qual])
 
+    def test_malformed_fastq(self):
+        for record in ("@r\nAC\n+\n", "@r\nAC\n+\nI\n", "@r\nAC\n-\nII\n",
+                       "@r\n\n+\n\n", "@\nAC\n+\nII\n", "@r\nAC\n+\nI \n"):
+            with self.subTest(record=record):
+                (self.work / "bad.fq").write_text(record)
+                run = self.map_reads("-f", "bad.fq")
+                self.assertGreater(run.returncode, 0)
+                self.assertIn(b"Invalid FASTQ record", run.stdout + run.stderr)
+
 
 if __name__ == "__main__":
     BUILD = Path(sys.argv.pop(1)).resolve()

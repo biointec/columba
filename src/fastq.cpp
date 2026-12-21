@@ -66,21 +66,24 @@ bool SequenceRecord::readFromFileFASTQ(SeqFile& inputFile) {
         throw ios::failure("File " + inputFile.getFileName() +
                            " doesn't appear to be in FastQ format");
     }
+    string separator;
     inputFile.getLine(seqID);
-
-    // read the actual read
     inputFile.getLine(read);
-
-    // read the + line
-    string dummy;
-    inputFile.getLine(dummy);
-    // read the quality scores
+    inputFile.getLine(separator);
     inputFile.getLine(qual);
+
+    if (seqID.size() < 2 || seqID[1] == ' ' || seqID[1] == '\t' ||
+        read.empty() || separator.empty() || separator.front() != '+' ||
+        qual.size() != read.size() ||
+        any_of(qual.begin(), qual.end(),
+               [](char q) { return q < '!' || q > '~'; })) {
+        throw ios::failure("Invalid FASTQ record " + seqID + " in " +
+                           inputFile.getFileName());
+    }
 
     cleanUpRecord();
     ReadBundle::makeReverseComplement();
-
-    return !read.empty();
+    return true;
 }
 
 void SequenceRecord::writeToFileFASTQ(SeqFile& inputFile) const {
