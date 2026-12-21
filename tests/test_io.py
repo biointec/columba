@@ -1,6 +1,7 @@
 """Run with python3 tests/test_io.py build_Vanilla."""
 
 import random
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,9 +23,9 @@ class MapperIO(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
-    def map_reads(self, *args, index="ref"):
+    def map_reads(self, *args, index="ref", **options):
         return subprocess.run([BUILD / "columba", "-r", index, *args],
-                              cwd=self.work, capture_output=True, timeout=10)
+                              cwd=self.work, capture_output=True, timeout=10, **options)
 
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
@@ -58,6 +59,34 @@ class MapperIO(unittest.TestCase):
                 run = self.map_reads("-f", reads, "-o", output, index=index)
                 self.assertGreater(run.returncode, 0)
                 self.assertEqual(output.read_bytes(), b"previous results")
+
+    def test_output_open_failure(self):
+        (self.work / "directory.sam").mkdir()
+        run = self.map_reads("-f", "ref.fa", "-o", "directory.sam")
+        self.assertGreater(run.returncode, 0)
+        self.assertNotIn(b"Finished writing", run.stdout)
+
+    @unittest.skipUnless(hasattr(signal, "SIGXFSZ"), "requires POSIX file limits")
+    def test_output_size_limit(self):
+        import resource
+
+        def limit_output():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+        # One record fails during flush. Many records fill the buffer mid-run.
+        for count in (1, 5000):
+            (self.work / "limit.fa").write_text(
+                "".join(f">r{i}\n{self.sequence[:50]}\n" for i in range(count)))
+            for output in ("limit.sam", "limit.sam.gz"):
+                with self.subTest(count=count, output=output):
+                    run = self.map_reads("-f", "limit.fa", "-o", output,
+                                         "-R", "-t", "4", preexec_fn=limit_output)
+                    if b"without zlib support" in run.stdout + run.stderr:
+                        self.skipTest("build lacks zlib")
+                    self.assertGreater(run.returncode, 0)
+                    self.assertEqual((self.work / output).stat().st_size, 64)
+                    self.assertNotIn(b"Finished writing", run.stdout)
 
 
 if __name__ == "__main__":

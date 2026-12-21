@@ -290,15 +290,13 @@ Reader::Reader(const string& filename1, const string& filename2)
 }
 
 void Reader::readerThread() {
-    // open the read file(s)
-    SeqFile file1(fileType1 == FASTQ_GZ || fileType1 == FASTA_GZ);
-    file1.open(filename1);
-
-    SeqFile file2(fileType2 == FASTQ_GZ || fileType2 == FASTA_GZ);
-    if (pairedEnd)
-        file2.open(filename2);
-
     try {
+        SeqFile file1(fileType1 == FASTQ_GZ || fileType1 == FASTA_GZ);
+        file1.open(filename1);
+        SeqFile file2(fileType2 == FASTQ_GZ || fileType2 == FASTA_GZ);
+        if (pairedEnd)
+            file2.open(filename2);
+
         // recheck the chunksize every 8 blocks to start
         size_t checkPoint = 8;
         size_t blockCounter = 0;
@@ -306,7 +304,11 @@ void Reader::readerThread() {
         while (file1.good()) {
             // A) wait until an input block is available
             unique_lock<mutex> inputLock(inputMutex);
-            inputReady.wait(inputLock, [this] { return !inputBlocks.empty(); });
+            inputReady.wait(inputLock, [this] {
+                return stopRequested || !inputBlocks.empty();
+            });
+            if (stopRequested)
+                break;
 
             // get the input block
             ReadBlock block = std::move(inputBlocks.back());
@@ -387,10 +389,6 @@ void Reader::readerThread() {
         logger.logDeveloper("Reader thread caught an exception");
         exceptionPtr = current_exception();
     }
-
-    file1.close();
-    if (pairedEnd)
-        file2.close();
 
     // send a termination message to the workers
     unique_lock<mutex> workLock(workMutex);
@@ -508,13 +506,20 @@ OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
     }
 }
 
-void OutputWriter::start(const size_t size, const size_t threads) {
+void OutputWriter::start(size_t size, size_t threads, Reader& reader) {
     maxNumChunks = size;
     terminationMessagesReceived = 0, terminationMessagesSent = 0;
     this->threads = threads;
     nextChunkID = 0; // waiting on zeroth chunk
-    // start writer thread
-    wThread = thread(&OutputWriter::writerThread, this);
+    wThread = thread([this, &reader] {
+        try {
+            writerThread();
+        } catch (...) {
+            writerError = current_exception();
+            reader.stop();
+            stop(); // Release workers waiting for space in the output queue.
+        }
+    });
 }
 
 void OutputWriter::joinWriterThread() {
@@ -522,6 +527,8 @@ void OutputWriter::joinWriterThread() {
         wThread.join();
     }
     outputChunks.clear();
+    if (writerError)
+        rethrow_exception(writerError);
 }
 
 void OutputWriter::commitChunk(OutputChunk& chunk) {
@@ -531,10 +538,15 @@ void OutputWriter::commitChunk(OutputChunk& chunk) {
     // acquire the mutex
     unique_lock<mutex> outputLock(outputMapMutex);
     outputSpace.wait(outputLock, [this, chunkID] {
+        if (stopRequested)
+            return true;
         return (reorder) ? ((chunkID == nextChunkID) ||
                             (outputChunks.size() < maxNumChunks - 1))
                          : outputChunks.size() < maxNumChunks;
     });
+    if (stopRequested)
+        return;
+
     // move chunk into map
     outputChunks[chunkID] = std::move(chunk);
 
@@ -580,7 +592,6 @@ void OutputWriter::logProcess(length_t processedRecords, bool alwaysLog) {
 }
 
 void OutputWriter::writerThread() {
-    // open the read file(s)
     SeqFile writeSeq(fileType == SAM_GZ || fileType == RHS_GZ);
     writeSeq.open(writeFile, WRITE);
 
@@ -601,6 +612,8 @@ void OutputWriter::writerThread() {
         while (getline(header, line)) {
             writeSeq.writeLine(line + "\n");
         }
+        if (header.bad())
+            throw runtime_error("Failed to read SAM header");
         header.close();
     } else {
         if (sMode == SINGLE_END) {
@@ -731,6 +744,9 @@ void OutputWriter::writerThread() {
 void OutputWriter::sendTermination(size_t chunkID) {
     // send a termination message (empty block)
     unique_lock<mutex> outputLock(outputMapMutex);
+
+    if (stopRequested)
+        return;
 
     // All workers report the same final chunk ID. Each end marker needs
     // its own ID, both for insertion and for waking the ordered writer.

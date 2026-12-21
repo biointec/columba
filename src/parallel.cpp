@@ -1122,11 +1122,9 @@ std::unique_ptr<Reader> createReader(const Parameters& params) {
  */
 std::unique_ptr<OutputWriter> createOutputWriter(const Parameters& params) {
     try {
-        auto writer = std::make_unique<OutputWriter>(
+        return std::make_unique<OutputWriter>(
             params.outputFile, params.base + ".headerSN.bin", params.command,
             params.sMode, params.reorder);
-        writer->start(max<int>(5, (params.nThreads * 3) / 2), params.nThreads);
-        return writer;
     } catch (const std::exception& e) {
         logger.logError("Problem with writing to the output file: " +
                         std::string(e.what()));
@@ -1211,6 +1209,8 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
         std::vector<std::thread> workers(params.nThreads);
         length_t maxOrIdentity = params.getMaxOrIdentity();
         const size_t targetChunk = 64;
+        writer.start(max<int>(5, (params.nThreads * 3) / 2), params.nThreads,
+                     reader);
         reader.startReaderThread(targetChunk, params.nThreads);
 
         if (params.sMode == SINGLE_END) {
@@ -1319,7 +1319,7 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
-    // Opening the writer truncates any existing output. Validate the
+    // Starting the writer truncates any existing output. Validate the
     // reads, index and search strategy before starting either I/O thread.
     std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
     if (!writerPtr) {

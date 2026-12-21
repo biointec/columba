@@ -22,6 +22,7 @@
 #include <cstdio>  // for fgetc, feof, fgets, fputc, fputs, ungetc, NULL, FILE
 #include <cstdlib> // for free, malloc
 #include <fstream> // for ostream
+#include <stdexcept> // for runtime_error
 #include <string>  // for string
 
 #ifdef HAVE_ZLIB
@@ -149,7 +150,7 @@ class ReadFileHandler {
 class RegularReadFileHandler : public ReadFileHandler {
 
   protected:
-    FILE* fh;                 // file handler
+    FILE* fh = nullptr;       // file handler
     const int bufSize = 1024; // buffer size
     char* buffer;             // buffer
 
@@ -162,6 +163,8 @@ class RegularReadFileHandler : public ReadFileHandler {
      * Virtual destructor for you convenience
      */
     ~RegularReadFileHandler() {
+        if (fh)
+            fclose(fh);
         free(buffer);
     }
 
@@ -198,7 +201,8 @@ class RegularReadFileHandler : public ReadFileHandler {
      * @param line String to write
      */
     void writeLine(const std::string& line) override {
-        fputs(line.c_str(), fh);
+        if (fputs(line.c_str(), fh) == EOF)
+            throw std::runtime_error("Failed to write output");
     }
 
     /**
@@ -206,7 +210,8 @@ class RegularReadFileHandler : public ReadFileHandler {
      * @param c Character to write
      */
     void writeChar(char c) override {
-        fputc(c, fh);
+        if (fputc(c, fh) == EOF)
+            throw std::runtime_error("Failed to write output");
     }
 
     /**
@@ -281,7 +286,7 @@ class RegularReadFileHandler : public ReadFileHandler {
 class GZipReadFileHandler : public ReadFileHandler {
 
   protected:
-    gzFile ifs;               // gzipped input file stream
+    gzFile ifs = Z_NULL;      // gzipped input file stream
     const int bufSize = 1024; // buffer size
     char* buffer;             // buffer
 
@@ -297,6 +302,8 @@ class GZipReadFileHandler : public ReadFileHandler {
      * Destructor
      */
     ~GZipReadFileHandler() {
+        if (ifs)
+            gzclose(ifs);
         free(buffer);
     }
 
@@ -331,7 +338,9 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @param line String to write
      */
     void writeLine(const std::string& line) override {
-        gzwrite(ifs, line.c_str(), line.length());
+        const int written = gzwrite(ifs, line.data(), line.size());
+        if (written < 0 || static_cast<size_t>(written) != line.size())
+            throw std::runtime_error("Failed to write gzip output");
     }
 
     /**
@@ -339,7 +348,8 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @param c Character to write
      */
     void writeChar(char c) override {
-        gzputc(ifs, c);
+        if (gzputc(ifs, c) == -1)
+            throw std::runtime_error("Failed to write gzip output");
     }
 
     /**

@@ -28,11 +28,11 @@
 #include "seqfile.h"      // for FileType
 
 #include <algorithm> // for max, transform
-#include <atomic>
 #include <chrono> // for minutes, seconds, high_resolution_clock, time_p...
 #include <condition_variable> // for condition_variable
 #include <ctype.h>            // for toupper
 #include <deque>              // for deque
+#include <exception>          // for exception_ptr
 #include <fstream>            // for ifstream
 #include <functional>         // for bind, function, _1
 #include <memory>             // for allocator_traits<>::value_type
@@ -289,6 +289,7 @@ class Reader {
     std::thread iThread; // input thread
 
     // input thread variables (protect by inputMutex)
+    bool stopRequested = false;
     std::mutex inputMutex;              // input thread mutex
     std::condition_variable inputReady; // input blocks ready condition
     std::vector<ReadBlock> inputBlocks; // input blocks that are empty
@@ -373,6 +374,13 @@ class Reader {
      * This function blocks until the reader thread has finished.
      */
     void joinReaderThread();
+
+    // Stop producing blocks after an output failure.
+    void stop() {
+        std::lock_guard<std::mutex> lock(inputMutex);
+        stopRequested = true;
+        inputReady.notify_one();
+    }
 
     /**
      * Add processing time of a single chunk
@@ -637,7 +645,8 @@ class OutputWriter {
     std::chrono::time_point<std::chrono::high_resolution_clock> startTime;
 
     // variables for stopping
-    std::atomic<bool> stopRequested{false}; // Add stop flag
+    bool stopRequested = false; // protected by outputMapMutex
+    std::exception_ptr writerError;
 
     /**
      * Writes chunks to file
@@ -669,7 +678,8 @@ class OutputWriter {
 
     ~OutputWriter() {
         stop();
-        joinWriterThread();
+        if (wThread.joinable())
+            wThread.join();
     }
 
     /**
@@ -678,15 +688,18 @@ class OutputWriter {
      * @param maxNumChunks the maximum number of chunks to store concurrently in
      * the writer. Must be at least the number of threads.
      * @param threads the number of threads
+     * @param reader input producer to stop if output fails
      */
-    void start(const size_t maxNumChunks, const size_t threads);
+    void start(size_t maxNumChunks, size_t threads, Reader& reader);
 
     /**
      * Stop the writer thread
      */
     void stop() {
+        std::lock_guard<std::mutex> lock(outputMapMutex);
         stopRequested = true;
-        outputReady.notify_all(); // Wake up the thread if it's waiting
+        outputReady.notify_all();
+        outputSpace.notify_all();
     }
     /**
      * Join the writer thread

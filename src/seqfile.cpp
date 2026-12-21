@@ -109,6 +109,8 @@ void RegularReadFileHandler::open(const string& filename, ReadFileMode mode) {
         fh = fopen(filename.c_str(), "r");
     else
         fh = fopen(filename.c_str(), "w");
+    if (!fh)
+        throw runtime_error("Cannot open file " + filename);
 }
 
 void RegularReadFileHandler::reset() {
@@ -117,7 +119,10 @@ void RegularReadFileHandler::reset() {
 }
 
 void RegularReadFileHandler::close() {
-    fclose(fh);
+    const int result = fclose(fh);
+    fh = nullptr;
+    if (mode == WRITE && result != 0)
+        throw runtime_error("Failed to close output");
 }
 
 // ============================================================================
@@ -130,6 +135,8 @@ void GZipReadFileHandler::open(const std::string& filename, ReadFileMode mode) {
     this->mode = mode;
     const char* m = (mode == READ) ? "r" : "w";
     ifs = gzopen(filename.c_str(), m);
+    if (!ifs)
+        throw runtime_error("Cannot open gzip file " + filename);
 }
 
 void GZipReadFileHandler::reset() {
@@ -137,8 +144,10 @@ void GZipReadFileHandler::reset() {
 }
 
 void GZipReadFileHandler::close() {
-    gzclose(ifs);
+    const int result = gzclose(ifs);
     ifs = Z_NULL;
+    if (mode == WRITE && result != Z_OK)
+        throw runtime_error("Failed to close gzip output");
 }
 
 #endif
