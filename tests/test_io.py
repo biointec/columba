@@ -35,6 +35,21 @@ class MapperIO(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"\none\t", (self.work / "tiny.sam").read_bytes())
 
+    def test_ordered_pairs_after_inference(self):
+        names = [f"r{i}" for i in range(2000)]
+        for mate, offset in enumerate((0, 100)):
+            with (self.work / f"mate{mate}.fa").open("w") as reads:
+                for i, name in enumerate(names):
+                    start = offset + i % 250
+                    reads.write(f">{name}\n{self.sequence[start:start + 50]}\n")
+
+        run = self.map_reads("-f", "mate0.fa", "-F", "mate1.fa",
+                             "-R", "-t", "2", "-o", "pairs.sam")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        lines = (self.work / "pairs.sam").read_text().splitlines()
+        ids = [line.split("\t")[0] for line in lines if not line.startswith("@")]
+        self.assertEqual(ids, [name for name in names for _ in range(2)])
+
 
 if __name__ == "__main__":
     BUILD = Path(sys.argv.pop(1)).resolve()

@@ -646,6 +646,15 @@ class InferParametersQueue {
         if (nextOutputToGive >= processedChunks.size()) {
             return false;
         }
+        // Workers append batches in completion order. If a missing early
+        // chunk stays behind a full writer queue, all workers can block.
+        if (nextOutputToGive == 0) {
+            sort(processedChunks.begin(), processedChunks.end(),
+                 [](const InferParametersProcessedChunk& a,
+                    const InferParametersProcessedChunk& b) {
+                     return a.output.getChunkID() < b.output.getChunkID();
+                 });
+        }
         output = std::move(processedChunks[nextOutputToGive]);
         nextOutputToGive++;
         return true;
