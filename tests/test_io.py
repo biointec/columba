@@ -44,6 +44,9 @@ class MapperIO(unittest.TestCase):
     def test_truncated_reference(self):
         self.check_truncated_index(".txt.bin")
 
+    def test_truncated_names(self):
+        self.check_truncated_index(".sna")
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

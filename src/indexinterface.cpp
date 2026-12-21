@@ -171,23 +171,30 @@ void IndexInterface::readSequenceNamesAndPositions(const string& baseFN,
     }
     {
         seqNames.reserve(startPos.size());
-        ifstream ifs(baseFile + ".sna", ios::binary);
+        ifstream ifs(baseFile + ".sna", ios::binary | ios::ate);
         if (!ifs) {
             throw runtime_error("Cannot open file: " + baseFile +
                                 ".sna\nIs the reference index outdated?");
         }
 
-        while (ifs.good()) {
+        // The last position marks the end of the final sequence.
+        size_t remaining = ifs.tellg();
+        ifs.seekg(0);
+        for (size_t i = 1; i < startPos.size(); ++i) {
             size_t len;
-            ifs.read(reinterpret_cast<char*>(&len), sizeof(len));
-
-            string str(len, ' ');
-            ifs.read(&str[0], len);
-
-            seqNames.push_back(str);
+            if (!ifs.read(reinterpret_cast<char*>(&len), sizeof(len)) ||
+                len > remaining - sizeof(len)) {
+                throw runtime_error("Invalid name length in " + baseFile + ".sna");
+            }
+            seqNames.emplace_back(len, ' ');
+            if (!ifs.read(&seqNames.back()[0], len)) {
+                throw runtime_error("Incomplete name in " + baseFile + ".sna");
+            }
+            remaining -= sizeof(len) + len;
         }
-
-        ifs.close();
+        if (remaining) {
+            throw runtime_error("Unexpected extra data in " + baseFile + ".sna");
+        }
     }
 
     // read the first seqID per file (.fsid)
