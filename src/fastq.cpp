@@ -722,13 +722,12 @@ void OutputWriter::sendTermination(size_t chunkID) {
     // send a termination message (empty block)
     unique_lock<mutex> outputLock(outputMapMutex);
 
-    outputChunks[chunkID + terminationMessagesSent] =
-        OutputChunk::makeEndOutput(chunkID + terminationMessagesSent);
-    terminationMessagesSent++;
+    // All workers report the same final chunk ID. Each end marker needs
+    // its own ID, both for insertion and for waking the ordered writer.
+    const size_t endID = chunkID + terminationMessagesSent++;
+    outputChunks[endID] = OutputChunk::makeEndOutput(endID);
 
-    // signal the output thread if necessary
-    if (!reorder || chunkID == nextChunkID) {
-
+    if (!reorder || endID == nextChunkID) {
         outputReady.notify_one();
     }
 
