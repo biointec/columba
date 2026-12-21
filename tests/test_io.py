@@ -131,6 +131,17 @@ class MapperIO(unittest.TestCase):
             row = (self.work / "trim.sam").read_text().splitlines()[-1].split("\t")
             self.assertEqual(row[9:11], [seq[5:35], expected])
 
+    def test_mixed_case_sam(self):
+        (self.work / "one.fa").write_text(f">one\n{self.sequence[:50]}\n")
+        for name, opener in [("out.SAM", open), ("out.SaM.GZ", gzip.open)]:
+            with self.subTest(name=name):
+                run = self.map_reads("-f", "one.fa", "-o", name)
+                if b"without zlib support" in run.stdout + run.stderr:
+                    self.skipTest("build lacks zlib")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                with opener(self.work / name, "rt") as output:
+                    self.assertIn("\none\t0\tref\t1\t", output.read())
+
 
 if __name__ == "__main__":
     BUILD = Path(sys.argv.pop(1)).resolve()

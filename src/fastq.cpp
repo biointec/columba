@@ -458,37 +458,15 @@ void Reader::joinReaderThread() {
 OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                            const string& commandLineParameters,
                            const SequencingMode& sequencingMode, bool reorder)
-    : writeFile(writeFile), fileType(UNKNOWN_FT), reorder(reorder),
-      commandLineParameters(commandLineParameters),
+    : writeFile(writeFile), fileType(getOutputFileType(writeFile)),
+      reorder(reorder), commandLineParameters(commandLineParameters),
       sMode(sequencingMode), lastLogTime(chrono::high_resolution_clock::now()),
       startTime(chrono::high_resolution_clock::now()) {
-
-    // try to figure out the file format based on the ext
-    string ext;
-    fileType = UNKNOWN_FT;
-
-    if (writeFile.length() >= 4)
-        ext = writeFile.substr(writeFile.length() - 4);
-    transform(ext.begin(), ext.end(), ext.begin(), ::toupper);
-    if (ext == ".SAM") {
-        fileType = SAM;
-    } else if (ext == ".RHS") {
-        fileType = RHS;
-    }
-
-    if (writeFile.length() >= 7)
-        ext = writeFile.substr(writeFile.length() - 7);
-    transform(ext.begin(), ext.end(), ext.begin(), ::toupper);
-    if (ext == ".SAM.GZ") {
-        fileType = SAM_GZ;
-    } else if (ext == ".RHS.GZ") {
-        fileType = RHS_GZ;
-    }
 
     if (fileType == UNKNOWN_FT) {
         string msg = "don't know how to open file: \"" + writeFile +
                      "\"\nExpected one of the following extensions: "
-                     ".sam or .sam.gz\n";
+                     ".sam, .sam.gz, .rhs or .rhs.gz\n";
         throw runtime_error(msg);
     }
 

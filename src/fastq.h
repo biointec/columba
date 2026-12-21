@@ -30,7 +30,6 @@
 #include <algorithm> // for max, transform
 #include <chrono> // for minutes, seconds, high_resolution_clock, time_p...
 #include <condition_variable> // for condition_variable
-#include <ctype.h>            // for toupper
 #include <deque>              // for deque
 #include <exception>          // for exception_ptr
 #include <fstream>            // for ifstream

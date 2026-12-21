@@ -19,6 +19,7 @@
 #ifndef READFILE_H
 #define READFILE_H
 
+#include <cctype>  // for tolower
 #include <cstdio>  // for fgetc, feof, fgets, fputc, fputs, ungetc, NULL, FILE
 #include <cstdlib> // for free, malloc
 #include <fstream> // for ostream
@@ -60,6 +61,25 @@ typedef enum {
 std::ostream& operator<<(std::ostream& out, const FileType& fileType);
 
 std::pair<FileType, std::string> getFileType(const std::string& fn);
+
+inline FileType getOutputFileType(std::string path) {
+    for (char& c : path)
+        c = std::tolower(static_cast<unsigned char>(c));
+
+    const bool gzip = path.size() >= 3 && path.substr(path.size() - 3) == ".gz";
+    if (gzip)
+        path.resize(path.size() - 3);
+    if (path.size() < 4)
+        return UNKNOWN_FT;
+
+    const auto ext = path.substr(path.size() - 4);
+    if (ext == ".sam")
+        return gzip ? SAM_GZ : SAM;
+    if (ext == ".rhs")
+        return gzip ? RHS_GZ : RHS;
+    return UNKNOWN_FT;
+}
+
 // ============================================================================
 // READFILE HANDLER
 // ============================================================================

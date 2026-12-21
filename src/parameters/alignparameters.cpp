@@ -2,6 +2,7 @@
 #include "../indexinterface.h"
 #include "../logger.h"
 #include "../searchstrategy.h"
+#include "../seqfile.h"
 #include <algorithm>
 #include <thread> // for thread
 #include <unordered_map>
@@ -12,7 +13,9 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <sys/stat.h>
+#ifndef stat
 #define stat _stat
+#endif
 #endif
 
 const std::vector<std::string> schemes = {
@@ -371,14 +374,8 @@ class OutputFileOption : public ParameterOption {
     void process(const std::string& arg, Parameters& params) const override {
         params.outputFile = arg;
 
-        bool samExt =
-            (params.outputFile.size() > 3 &&
-             params.outputFile.substr(params.outputFile.size() - 4) == ".sam");
-        bool samGzExt = (params.outputFile.size() > 6 &&
-                         params.outputFile.substr(params.outputFile.size() -
-                                                  7) == ".sam.gz");
-
-        params.outputIsSAM = samExt || samGzExt;
+        const auto type = getOutputFileType(arg);
+        params.outputIsSAM = type == SAM || type == SAM_GZ;
 
         // check if the directory of the output file exists
         size_t found = params.outputFile.find_last_of("/\\");
@@ -1248,13 +1245,11 @@ Parameters Parameters::processOptionalArguments(int argc, char** argv) {
         }
         if (!params.outputIsSAM) {
 
-            // check if last 4 characters are .rhs
-            if (params.outputFile.size() > 4 &&
-                params.outputFile.substr(params.outputFile.size() - 4) ==
-                    ".rhs") {
-                params.outputFile =
-                    params.outputFile.substr(0, params.outputFile.size() - 4) +
-                    ".sam";
+            const auto type = getOutputFileType(params.outputFile);
+            if (type == RHS || type == RHS_GZ) {
+                const size_t suffixLength = type == RHS_GZ ? 7 : 4;
+                params.outputFile.replace(params.outputFile.size() - suffixLength,
+                                          4, ".sam");
                 logger.logWarning("RHS output is not supported for paired-end "
                                   "reads. Renaming output file to " +
                                   params.outputFile);
