@@ -931,16 +931,13 @@ void verifyInTextExact(const std::string& s, const std::vector<length_t>& p,
     // equals the string
     length_t remaining = s.size() - charsMatched; // the remaining characters
                                                   // to be matched
-    const std::string prefix =
-        s.substr(0, remaining); // the prefix that still needs to be matched
-
     for (const auto& pos : p) {
         // we need to match the remaining characters BEFORE the position to
         // the prefix as we are matching backwards
         length_t posInText = pos - remaining;
 
         if (pos >= remaining &&
-            Substring(text, posInText, posInText + remaining).equals(prefix)) {
+            text.compare(posInText, remaining, s, 0, remaining) == 0) {
             tOcc.emplace_back(Range(posInText, posInText + s.size()), 0, CIGAR,
                               strand, pairStatus);
         }
