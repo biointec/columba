@@ -133,10 +133,19 @@ void RegularReadFileHandler::close() {
 
 void GZipReadFileHandler::open(const std::string& filename, ReadFileMode mode) {
     this->mode = mode;
+    this->filename = filename;
     const char* m = (mode == READ) ? "r" : "w";
     ifs = gzopen(filename.c_str(), m);
     if (!ifs)
         throw runtime_error("Cannot open gzip file " + filename);
+}
+
+void GZipReadFileHandler::checkReadError() const {
+    int status;
+    const char* message = gzerror(ifs, &status);
+    if (status != Z_OK)
+        throw runtime_error("Failed to read gzip input " + filename + ": " +
+                            (message ? message : "unknown gzip error"));
 }
 
 void GZipReadFileHandler::reset() {
@@ -146,8 +155,10 @@ void GZipReadFileHandler::reset() {
 void GZipReadFileHandler::close() {
     const int result = gzclose(ifs);
     ifs = Z_NULL;
-    if (mode == WRITE && result != Z_OK)
-        throw runtime_error("Failed to close gzip output");
+    // zlib can defer an incomplete stream error until close.
+    if (result != Z_OK)
+        throw runtime_error(mode == WRITE ? "Failed to close gzip output"
+                                          : "Incomplete gzip input " + filename);
 }
 
 #endif

@@ -379,6 +379,10 @@ void Reader::readerThread() {
                 blockCounter = 0;        // Reset block counter after processing
             }
         }
+        // Propagate deferred gzip errors before declaring the input complete.
+        file1.close();
+        if (pairedEnd)
+            file2.close();
     } catch (...) {
         logger.logDeveloper("Reader thread caught an exception");
         exceptionPtr = current_exception();

@@ -307,6 +307,8 @@ class GZipReadFileHandler : public ReadFileHandler {
 
   protected:
     gzFile ifs = Z_NULL;      // gzipped input file stream
+    std::string filename;
+    void checkReadError() const;
     const int bufSize = 1024; // buffer size
     char* buffer;             // buffer
 
@@ -349,8 +351,9 @@ class GZipReadFileHandler : public ReadFileHandler {
         while (gzgets(ifs, buffer, bufSize) != NULL) {
             line.append(buffer);
             if (line.back() == '\n')
-                break;
+                return;
         }
+        checkReadError();
     }
 
     /**
@@ -377,9 +380,11 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @return The character
      */
     char peekCharacter() override {
-        char c;
-        c = gzgetc(ifs);
-        gzungetc(c, ifs);
+        const int c = gzgetc(ifs);
+        if (c == -1)
+            checkReadError();
+        else
+            gzungetc(c, ifs);
         return c;
     }
 
@@ -388,7 +393,10 @@ class GZipReadFileHandler : public ReadFileHandler {
      * @return The character
      */
     char getCharacter() override {
-        return gzgetc(ifs);
+        const int c = gzgetc(ifs);
+        if (c == -1)
+            checkReadError();
+        return c;
     }
 
     /**

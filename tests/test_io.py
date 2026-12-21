@@ -163,6 +163,37 @@ class MapperIO(unittest.TestCase):
                 self.assertEqual([row[i] for i in (0, 2, 3, 5, 9, 10)],
                                  ["one", "ref", "176", "50M", seq, qual])
 
+    def test_damaged_gzip_reads(self):
+        record = f"@one\n{self.sequence[:50]}\n+\n{'I' * 50}\n".encode()
+        data = gzip.compress(record)
+        bad_crc = bytearray(data)
+        bad_crc[-8] ^= 1
+        path = self.work / "damaged.fq.gz"
+        for label, contents in [("footer", data[:-6]), ("CRC", bad_crc),
+                                ("second member", data + data[:-1])]:
+            with self.subTest(damage=label):
+                path.write_bytes(contents)
+                run = self.map_reads("-f", path, "-o", "damaged.sam")
+                if b"without zlib support" in run.stdout + run.stderr:
+                    self.skipTest("build lacks zlib")
+                self.assertGreater(run.returncode, 0)
+                self.assertIn(path.name.encode(), run.stdout + run.stderr)
+
+        path.write_bytes(data + data)
+        run = self.map_reads("-f", path, "-o", "valid.sam")
+        if b"without zlib support" in run.stdout + run.stderr:
+            self.skipTest("build lacks zlib")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((self.work / "valid.sam").read_bytes().count(b"\none\t"), 2)
+
+    def test_truncated_gzip_reference(self):
+        path = self.work / "truncated.fa.gz"
+        path.write_bytes(gzip.compress((self.work / "ref.fa").read_bytes())[:-6])
+        run = subprocess.run([BUILD / "columba_build", "-r", "broken", "-f", path],
+                             cwd=self.work, capture_output=True, timeout=10)
+        self.assertGreater(run.returncode, 0)
+        self.assertIn(path.name.encode(), run.stdout + run.stderr)
+
     def test_malformed_fastq(self):
         for record in ("@r\nAC\n+\n", "@r\nAC\n+\nI\n", "@r\nAC\n-\nII\n",
                        "@r\n\n+\n\n", "@\nAC\n+\nII\n", "@r\nAC\n+\nI \n"):
