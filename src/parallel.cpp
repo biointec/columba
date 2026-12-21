@@ -482,19 +482,14 @@ class InferParametersQueue {
     vector<length_t> fragSizes;       // vector of fragment sizes
     vector<Orientation> orientations; // vector of orientations
 
-    mutex readsGivenMutex;
-    length_t readsGiven = 0; // Number of reads given to the workers
-
-    mutex unambiguousPairsMutex;
-    length_t unambiguousPairs = 0; // Number of unambiguous pairs
-
-    mutex stopMutex;
-    bool stop = false; // Stop flag
+    // Progress reports read both counters, so keep them under one lock.
+    mutex progressMutex;
+    length_t readsGiven = 0;
+    length_t unambiguousPairs = 0;
+    bool stop = false;
 
     length_t logThresholdUnambiguousPairs = PE_NUMBER_PAIRS_FOR_INFERENCE / 2;
     length_t logThresholdReadsGiven = PE_MAX_READS_FOR_INFERENCE / 2;
-
-    mutex numLogsMutex;
     length_t numLogsPairs = 0;
     length_t numLogsReads = 0;
 
@@ -512,8 +507,6 @@ class InferParametersQueue {
     }
 
     void log() {
-        // acquire the numLogsMutex
-        lock_guard<mutex> lock(numLogsMutex);
         if (unambiguousPairs >=
             logThresholdUnambiguousPairs * (numLogsPairs + 1)) {
             logMessage();
@@ -532,11 +525,10 @@ class InferParametersQueue {
      * such pairs have been found the stop flag is set to true.
      */
     void unambiguousPairsIncrement() {
-        lock_guard<mutex> lock(unambiguousPairsMutex);
+        lock_guard<mutex> lock(progressMutex);
         unambiguousPairs++;
         log();
         if (unambiguousPairs >= PE_NUMBER_PAIRS_FOR_INFERENCE) {
-            lock_guard<mutex> lockStop(stopMutex);
             stop = true;
         }
     }
@@ -559,22 +551,21 @@ class InferParametersQueue {
      * processed of if no chunk exists
      */
     bool getNextChunk(vector<ReadBundle>& input, size_t& chunkID) {
-        unique_lock<mutex> lock(stopMutex);
+        unique_lock<mutex> lock(progressMutex);
         if (stop) {
             return false;
         }
-        lock.unlock(); // release stopMutex
+        lock.unlock(); // Waiting for input must not block other workers.
         if (!myReader.getNextChunk(input, chunkID)) {
             return false;
         }
-        lock_guard<mutex> lockReadsGiven(readsGivenMutex);
-        log();
+        lock.lock();
         readsGiven += input.size();
+        log();
 
         if (readsGiven >= PE_MAX_READS_FOR_INFERENCE) {
-            lock_guard<mutex> lockStop(stopMutex);
             stop = true;
-        } // releases stopMutex
+        }
         return true;
     }
 
