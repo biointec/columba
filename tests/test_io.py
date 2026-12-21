@@ -285,6 +285,29 @@ class MapperIO(unittest.TestCase):
                 with opener(self.work / name, "rt") as output:
                     self.assertIn("\none\t0\tref\t1\t", output.read())
 
+    def test_rhs_record_boundaries(self):
+        shared = self.sequence[:50]
+        unique = self.sequence[100:150]
+        (self.work / "rhs.fa").write_text(
+            f">first\n{self.sequence}\n>second\n{shared}{self.sequence[300:]}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "rhs", "-f", "rhs.fa"],
+                       cwd=self.work, check=True, stdout=subprocess.PIPE, timeout=30)
+        (self.work / "rhs_reads.fa").write_text(
+            f">multi\n{shared}\n>missing\n{'A' * 50}\n>single\n{unique}\n")
+        expected = ("ReadID\tHits\n"
+                    "multi\t(first,0);(second,0)\n"
+                    "missing\t*\n"
+                    "single\t(first,0)\n")
+        for name, opener in [("out.rhs", open), ("out.rhs.gz", gzip.open)]:
+            with self.subTest(name=name):
+                run = self.map_reads("-f", "rhs_reads.fa", "-I", "100", "-R",
+                                     "-t", "4", "-o", name, index="rhs")
+                if b"without zlib support" in run.stdout + run.stderr:
+                    self.skipTest("build lacks zlib")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                with opener(self.work / name, "rt") as output:
+                    self.assertEqual(output.read(), expected)
+
     def test_sam_sort_order(self):
         (self.work / "unsorted.fa").write_text(
             f">z\n{self.sequence[:50]}\n>a\n{self.sequence[50:100]}\n")
