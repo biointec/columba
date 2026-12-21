@@ -346,8 +346,9 @@ void Reader::readerThread() {
                     bool change = false;
                     auto prevSize = targetChunkSize;
 
-                    if (averageProcessingTime < lowEndProcessingTime ||
-                        averageProcessingTime > highEndProcessingTime) {
+                    if (averageProcessingTime.count() > 0 &&
+                        (averageProcessingTime < lowEndProcessingTime ||
+                         averageProcessingTime > highEndProcessingTime)) {
                         int multFactor =
                             (midProcessingTime / averageProcessingTime);
                         targetChunkSize *= multFactor;
