@@ -31,7 +31,6 @@
 #include <iterator>                 // for distance
 #include <limits>                   // for numeric_limits
 #include <memory>                   // for allocator_traits<>::value_type
-#include <parallel_hashmap/phmap.h> // phmap::parallel_flat_hash_map
 #include <stdexcept>                // for runtime_error
 #include <type_traits>              // for __strip_reference_wrapper<>::__type
 
@@ -300,24 +299,28 @@ bool IndexInterface::readArray(const string& filename,
 
 void IndexInterface::populateTable(bool verbose) {
     if (wordSize == 0) {
-        // table only needs to store full range for empty string
-        Kmer::setWordSize(0);
-        Kmer kmer("");
-        table.insert(make_pair(kmer, getCompleteRange()));
+        denseTable.push_back(getCompleteRange());
         return;
     }
+    if (wordSize > 15)
+        throw invalid_argument("k-mer size must be at most 15");
+
     if (verbose) {
         stringstream ss;
         ss << "Populating FM-range table with " << wordSize << "-mers...";
         logger.logInfo(ss);
     }
 
-    Kmer::setWordSize(wordSize);
+    // There are at most textLength distinct seeds. Avoid allocating 4^k
+    // ranges for a short reference or a large user-specified k.
+    const size_t slots = size_t(1) << (2 * wordSize);
+    if (slots <= textLength)
+        denseTable.resize(slots);
 
-    table.reserve(1 << (2 * wordSize)); // 2 << wordSize is 4^wordSize (DNA)
-    setDirection(FORWARD, false);       // table must have bidirectional ranges
-
-    string word;
+    setDirection(FORWARD, false);
+    // Depth-first traversal keeps the parent key valid until all its
+    // children have been visited. Extend it once per edge.
+    vector<uint32_t> prefix(wordSize + 1);
     vector<FMPosExt> stack;
     Counters counters;
 
@@ -326,16 +329,20 @@ void IndexInterface::populateTable(bool verbose) {
         auto curr = stack.back();
         stack.pop_back();
 
-        word.resize(curr.getRow());
-        word[curr.getRow() - 1] = curr.getCharacter();
+        const auto depth = curr.getRow();
+        const int symbol = sigma.c2i(curr.getCharacter());
+        assert(symbol >= 1 && symbol <= 4);
+        const uint32_t key = (prefix[depth - 1] << 2) | (symbol - 1);
+        prefix[depth] = key;
 
-        if (curr.getRow() == wordSize) { // max depth reached
-            Kmer k(word);
+        if (depth == wordSize) {
 #ifdef RUN_LENGTH_COMPRESSION
             updateRangeSARuns(curr.getRangesMutable());
 #endif
-            table.insert(make_pair(k, std::move(curr.getRanges())));
-
+            if (!denseTable.empty())
+                denseTable[key] = curr.getRanges();
+            else
+                sparseTable.emplace(key, curr.getRanges());
         } else // add extra characters
             extendFMPos(curr, stack, counters);
     }

@@ -62,6 +62,30 @@ class MapperIO(unittest.TestCase):
                          {(f"r{i}", "ref", "1") for i in range(4)} |
                          {("r4", "*", "0")})
 
+    def test_seed_table_ranges(self):
+        # With 800 reference characters, 4-mers use direct indexing and
+        # 5-mers and 15-mers use sparse storage. Compare both with -K 0.
+        reads = [self.sequence[i:i + 100] for i in (0, 174, 700)]
+        reads += [reads[1][:53] + "N" + reads[1][54:],
+                  reads[2][:-1] + "N", "A" * 100, "T" * 100]
+        (self.work / "seeds.fa").write_text(
+            "".join(f">r{i}\n{seq}\n" for i, seq in enumerate(reads)))
+
+        def records(k, options):
+            run = self.map_reads("-f", "seeds.fa", "-K", str(k),
+                                 "-o", "seeds.sam", *options)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            lines = (self.work / "seeds.sam").read_text().splitlines()
+            return sorted(line for line in lines if not line.startswith("@"))
+
+        for options in [("-I", "100"), ("-I", "98"),
+                        ("-a", "all", "-e", "2", "-p", "uniform")]:
+            expected = records(0, options)
+            self.assertTrue(expected)
+            for k in (4, 5, 15):
+                with self.subTest(options=options, k=k):
+                    self.assertEqual(records(k, options), expected)
+
     def test_edit_matrix_widths(self):
         # The same alignment crosses the 64/128-bit verification threshold.
         read = list(self.sequence[120:271])

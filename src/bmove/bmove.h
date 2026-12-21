@@ -333,7 +333,7 @@ class BMove : public IndexInterface {
      * @param verbose If true, the steps will be written to cout. [default =
      * true]
      * @param noCIGAR If true, the CIGAR string will not be calculated.
-     * @param wordSize The size of the mers to be stored in the hashtable.
+     * @param wordSize The size of the mers to be stored in the seed table.
      * Used for quick look-ups of exact seeds. [default = 10]
      */
     BMove(const std::string& baseFile, bool verbose = true, bool noCIGAR = true,
@@ -343,7 +343,7 @@ class BMove : public IndexInterface {
         // read in files
         fromFiles(baseFile, verbose);
 
-        // populate sparse hash table
+        // populate the seed table
         populateTable(verbose);
 
         // set the index in FORWARD_STRAND mode

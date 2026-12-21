@@ -462,7 +462,7 @@ class KmerSizeOption : public ParameterOption {
     }
 
     std::string getDescription() const override {
-        return "The size of k-mers in the hash table (used as seeds during "
+        return "The size of k-mers in the seed table (used as seeds during "
                "partitioning). Default is 10.";
     }
 };
