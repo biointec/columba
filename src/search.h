@@ -116,6 +116,9 @@ class Search {
     static Search makeSearch(std::vector<length_t> order,
                              std::vector<length_t> lowerBounds,
                              std::vector<length_t> upperBounds, length_t sIdx) {
+        if (order.empty()) {
+            throw std::runtime_error("A search needs at least one part");
+        }
         // check correctness of sizes
         if (order.size() != lowerBounds.size() ||
             order.size() != upperBounds.size()) {
@@ -128,7 +131,9 @@ class Search {
         directions.reserve(order.size());
         // set the direction of the first part (copy the direction of second
         // part as first part's direction could be either way)
-        directions.push_back((order[1] > order[0]) ? FORWARD : BACKWARD);
+        directions.push_back(order.size() == 1 || order[1] > order[0]
+                                 ? FORWARD
+                                 : BACKWARD);
 
         for (length_t i = 1; i < order.size(); i++) {
             Direction d = (order[i] > order[i - 1]) ? FORWARD : BACKWARD;
@@ -137,16 +142,12 @@ class Search {
 
         // compute the direction switches
         std::vector<bool> directionSwitch;
-        directionSwitch.reserve(order.size());
-        // first partition is not a switch
-        directionSwitch.push_back(false);
-
-        // second partition is never a switch
-        directionSwitch.push_back(false);
+        // The first two parts never switch direction.
+        directionSwitch.resize(order.size(), false);
 
         // add the other partitions
         for (length_t i = 2; i < directions.size(); i++) {
-            directionSwitch.push_back(directions[i] != directions[i - 1]);
+            directionSwitch[i] = directions[i] != directions[i - 1];
         }
 
         // compute the lowest and highest parts processed before
