@@ -376,21 +376,6 @@ class OutputFileOption : public ParameterOption {
 
         const auto type = getOutputFileType(arg);
         params.outputIsSAM = type == SAM || type == SAM_GZ;
-
-        // check if the directory of the output file exists
-        size_t found = params.outputFile.find_last_of("/\\");
-        if (found == std::string::npos) {
-            return;
-        }
-        std::string directory = params.outputFile.substr(0, found);
-        struct stat info;
-        if (stat(directory.c_str(), &info) != 0 || !(info.st_mode & S_IFDIR)) {
-            std::string withoutDirectory = params.outputFile.substr(found + 1);
-            logger.logWarning("Directory " + directory +
-                              " does not exist. Setting output file to " +
-                              withoutDirectory + " in the current directory.");
-            params.outputFile = withoutDirectory;
-        }
     }
 
     std::string getDescription() const override {

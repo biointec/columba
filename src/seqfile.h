@@ -137,13 +137,13 @@ class ReadFileHandler {
      * Peek at the next character in the stream
      * @return The character
      */
-    virtual char peekCharacter() = 0;
+    virtual int peekCharacter() = 0;
 
     /**
      * Get one character from the stream
      * @return The character
      */
-    virtual char getCharacter() = 0;
+    virtual int getCharacter() = 0;
 
     /**
      * Close the file
@@ -173,6 +173,12 @@ class ReadFileHandler {
 class RegularReadFileHandler : public ReadFileHandler {
 
   protected:
+    std::string filename;
+    void checkReadError() const {
+        if (ferror(fh))
+            throw std::runtime_error("Failed to read input " + filename);
+    }
+
     FILE* fh = nullptr;       // file handler
     const int bufSize = 1024; // buffer size
     char* buffer;             // buffer
@@ -214,10 +220,13 @@ class RegularReadFileHandler : public ReadFileHandler {
         line.clear();
 
         while (fgets(buffer, bufSize, fh) != NULL) {
+            if (!buffer[0])
+                throw std::runtime_error("Invalid input data in " + filename);
             line.append(buffer);
             if (line.back() == '\n')
                 break;
         }
+        checkReadError();
     }
 
     /**
@@ -242,9 +251,10 @@ class RegularReadFileHandler : public ReadFileHandler {
      * Peek at the next character in the stream
      * @return The character
      */
-    char peekCharacter() override {
-        char c = fgetc(fh);
-        ungetc(c, fh);
+    int peekCharacter() override {
+        const int c = getCharacter();
+        if (c != EOF && ungetc(c, fh) == EOF)
+            throw std::runtime_error("Cannot peek at input " + filename);
         return c;
     }
 
@@ -252,8 +262,10 @@ class RegularReadFileHandler : public ReadFileHandler {
      * Get one character from the stream
      * @return The character
      */
-    char getCharacter() override {
-        char c = fgetc(fh);
+    int getCharacter() override {
+        const int c = fgetc(fh);
+        if (c == EOF)
+            checkReadError();
         return c;
     }
 
@@ -354,6 +366,8 @@ class GZipReadFileHandler : public ReadFileHandler {
         line.clear();
 
         while (gzgets(ifs, buffer, bufSize) != NULL) {
+            if (!buffer[0])
+                throw std::runtime_error("Invalid input data in " + filename);
             line.append(buffer);
             if (line.back() == '\n')
                 return;
@@ -384,7 +398,7 @@ class GZipReadFileHandler : public ReadFileHandler {
      * Peek at the next character in the stream
      * @return The character
      */
-    char peekCharacter() override {
+    int peekCharacter() override {
         const int c = gzgetc(ifs);
         if (c == -1)
             checkReadError();
@@ -397,7 +411,7 @@ class GZipReadFileHandler : public ReadFileHandler {
      * Get one character from the stream
      * @return The character
      */
-    char getCharacter() override {
+    int getCharacter() override {
         const int c = gzgetc(ifs);
         if (c == -1)
             checkReadError();
@@ -517,7 +531,7 @@ class SeqFile {
      * Peek at the next character in the stream
      * @return The character
      */
-    char peekCharacter() {
+    int peekCharacter() {
         return rfHandler->peekCharacter();
     }
 
@@ -525,7 +539,7 @@ class SeqFile {
      * Get one character from the stream
      * @return The character
      */
-    char getCharacter() {
+    int getCharacter() {
         return rfHandler->getCharacter();
     }
 
@@ -559,6 +573,9 @@ class SeqFile {
         return rfHandler->estimateASCIISize(filename);
     }
 };
+
+// Compare file identities so a symlink or hard link cannot disguise an input.
+bool sameFile(const std::string& a, const std::string& b);
 
 // Publish regular files only after both input and output have closed cleanly.
 class OutputDestination {

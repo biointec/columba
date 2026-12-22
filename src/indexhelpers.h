@@ -407,6 +407,12 @@ class TextOcc {
         }
     }
 
+    // An empty string marks an uncomputed CIGAR internally. SAM and XA
+    // require a placeholder in that case, including for approximate hits.
+    const char* samCigar() const {
+        return stringCIGAR.empty() ? "*" : stringCIGAR.c_str();
+    }
+
     /**
      * Gets the string that represents this occurrence in the XA tag of the SAM
      * format. XA tag format: rname,pos,CIGAR,NM; The sign of pos indicates the
@@ -417,7 +423,7 @@ class TextOcc {
         char sign = (isRevCompl()) ? '-' : '+';
         return fmt::format("{},{}{},{},{};", seqNames[assignedSequenceID], sign,
                            range.getBegin() + 1, // SAM is 1-based
-                           stringCIGAR, distance);
+                           samCigar(), distance);
     }
 
   public:
@@ -608,10 +614,12 @@ class TextOcc {
      * @param nHits The number of other matches.
      * @param minScore The score of the best match.
      * @param primaryAlignment Indicates whether this is the primary alignment
+     * @param mate Primary hit of the other segment, or nullptr if unmapped.
      * @param seqNames the vector with all the reference sequence names
      */
     void generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
                              uint32_t minScore, bool primaryAlignment,
+                             const TextOcc* mate,
                              const std::vector<std::string>& seqNames);
 
     /**

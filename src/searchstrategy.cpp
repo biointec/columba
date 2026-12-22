@@ -624,90 +624,31 @@ bool SearchStrategy::findBestAlignments(const ReadBundle& bundle,
                                         Counters& counters, uint32_t x,
                                         uint32_t& best, PairStatus status) {
 
-    length_t cutOff = ovFW.size() - 1;
+    const uint32_t cutOff = ovFW.size() - 1;
     best = cutOff + 1;
-    bool bestFound = false;
-
-    // get the read and the revC from the bundle
     const auto& read = bundle.getRead();
     const auto& revC = bundle.getRevComp();
 
-    if (x == 0) {
-        // start with exact match, this does not need an in-text
-        // verification matrix as an exact match has no insertions or
-        // deletions
-        if (!ovFW[0].first) {
-
-            index.setIndexInMode(FORWARD_STRAND, status);
-            index.exactMatchesOutput(bundle.getRead(), counters,
-                                     ovFW[0].second);
-            ovFW[0].first = true;
-        }
-        if (!ovRC[0].first) {
-            index.setIndexInMode(REVERSE_C_STRAND, status);
-            index.exactMatchesOutput(bundle.getRevComp(), counters,
-                                     ovRC[0].second);
-            ovRC[0].first = true; // processing for 0 finished
+    // processSeq fills all missing distances through k. Check every newly
+    // covered stratum, including zero and hits cached during pair inference.
+    uint32_t first = 0;
+    for (uint32_t k = 0;;) {
+        processSeq(read, status, FORWARD_STRAND, k, ovFW, counters);
+        processSeq(revC, status, REVERSE_C_STRAND, k, ovRC, counters);
+        for (uint32_t l = first; l <= std::min(k, best + x); ++l) {
+            checkAlignments(ovFW, best, l, counters, cutOff, read);
+            checkAlignments(ovRC, best, l, counters, cutOff, revC);
         }
 
-        if (!ovFW[0].second.empty() || !ovRC[0].second.empty()) {
-            checkAlignments(ovFW, best, 0, counters, cutOff, read);
-            checkAlignments(ovRC, best, 0, counters, cutOff, revC);
-            if (best == 0) {
-                bestFound = true;
-            }
-        }
+        const uint32_t last = std::min(cutOff, best + x);
+        if (k >= last)
+            break;
+
+        first = k + 1;
+        const uint32_t step = (k == 0) ? 1 : (k < 5 ? 2 : 4);
+        k = best <= cutOff ? last : std::min(k + step, last);
     }
-
-    // moving to approximate pattern matching if necessary
-    uint32_t maxED = (best == 0) ? x : cutOff;
-    uint32_t prevK = 0;
-
-    // define a function that checks whether a match was found in this stratum
-    auto hasUpdate = [&](const string& seq, PairStatus status, Strand strand,
-                         uint32_t k, OccVector& vector, Counters& counters) {
-        if (vector[k].first) {
-            return !vector[k].second.empty();
-        }
-        return processSeq(seq, status, strand, k, vector, counters);
-    };
-
-    for (uint32_t k = std::max(x, (uint32_t)1); k <= maxED;) {
-        bool update = false;
-        // start with forward direction
-        update |= hasUpdate(read, status, FORWARD_STRAND, k, ovFW, counters);
-        // then reverse complement
-        update |= hasUpdate(revC, status, REVERSE_C_STRAND, k, ovRC, counters);
-
-        if (update) {
-            // new matches were found, we need to process them to see if
-            // they need trimming
-            for (length_t l = prevK + 1; l <= std::min(k, best + x); l++) {
-                checkAlignments(ovFW, best, l, counters, maxED, read);
-                checkAlignments(ovRC, best, l, counters, maxED, revC);
-            }
-        }
-        if (bestFound) {
-            break; // this was the last iteration
-        }
-        if (update && best < cutOff + 1) {
-            bestFound = true;
-            if (x == 0) {
-                break;
-            }
-            prevK = k, k = std::min(best + x,
-                                    maxED); // check the final x strata
-        } else {
-            // continue to next stratum
-            if (k == maxED)
-                break;
-            uint32_t step = (k < 5) ? 2 : 4;
-            prevK = k;
-            k = std::min(k + x + step, maxED);
-        }
-    }
-
-    return bestFound;
+    return best <= cutOff;
 }
 
 void SearchStrategy::matchApproxBestPlusX(ReadBundle& bundle, length_t x,
@@ -864,6 +805,9 @@ void SearchStrategy::processComb(
     length_t minDDist = distance(dVector.cbegin(), findFirstPosDist(dVector));
     length_t minUDist = distance(uVector.cbegin(), findFirstPosDist(uVector));
 
+    if (minUDist + minDDist > totDist)
+        return;
+
     length_t maxUp = min(totDist - minDDist, (length_t)uVector.size() - 1);
     length_t maxDown = min(totDist - minUDist, (length_t)dVector.size() - 1);
 
@@ -878,7 +822,8 @@ void SearchStrategy::processComb(
             return;
     }
 
-    for (length_t dist = minUDist + minDDist; dist <= totDist; dist++) {
+    for (length_t dist = max(minTotDist, minUDist + minDDist);
+         dist <= totDist; ++dist) {
         for (length_t uDist = minUDist; uDist <= min(maxUp, dist); uDist++) {
 
             length_t dDist = dist - uDist;
@@ -1006,9 +951,11 @@ void SearchStrategy::processCombRF(ReadPair& pair, OccVector& matches1,
                     minFragSize, totDist, minTotDist);
     };
 
-    if (any_of(matchesRC1.begin(), matchesRC1.begin() + minTotDist,
+    if (any_of(matchesRC1.begin(),
+               matchesRC1.begin() + min<size_t>(minTotDist, matchesRC1.size()),
                [](BoolAndVector& bv) { return !bv.second.empty(); }) ||
-        any_of(matches2.begin(), matches2.begin() + minTotDist,
+        any_of(matches2.begin(),
+               matches2.begin() + min<size_t>(minTotDist, matches2.size()),
                [](BoolAndVector& bv) { return !bv.second.empty(); })) {
         process12();
         totDist = (pairs12.empty()) ? totDist : pairs12.front().getDistance();
@@ -1046,9 +993,11 @@ void SearchStrategy::processCombFR(ReadPair& pair, OccVector& matches1,
                     maxFragSize, minFragSize, totDist, minTotDist);
     };
 
-    if (any_of(matches1.begin(), matches1.begin() + minTotDist,
+    if (any_of(matches1.begin(),
+               matches1.begin() + min<size_t>(minTotDist, matches1.size()),
                [](BoolAndVector& bv) { return !bv.second.empty(); }) ||
-        any_of(matchesRC2.begin(), matchesRC2.begin() + minTotDist,
+        any_of(matchesRC2.begin(),
+               matchesRC2.begin() + min<size_t>(minTotDist, matchesRC2.size()),
                [](BoolAndVector& bv) { return !bv.second.empty(); })) {
         process12();
         totDist = (pairs12.empty()) ? totDist : pairs12.front().getDistance();
@@ -1113,57 +1062,29 @@ vector<PairedTextOccs> SearchStrategy::matchApproxPairedEndBestPlusX(
     // reset all in-text verification matrices from previous pair
     index.resetFullReadMatrices();
 
-    // the minimal distance that has not been explored
-    length_t minDistNotExplored = 0;
-
-    // try to find a pair that matches exactly according to the
-    // orientation
-    if (x == 0) {
-
-        (this->*processOriBestPtr)(pair, fw1, fw2, rc1, rc2, pairs, maxFragSize,
-                                   minFragSize, 0, 0, counters);
-        minDistNotExplored = 1; // all distances below 1 have been explored
-    }
-    bool bestFound = false;
-    if (!pairs.empty()) {
-        best = 0;
-        bestFound = true;
-    }
-
-    length_t maxStratum = (best == 0) ? x : cutOff1 + cutOff2;
-
-    for (length_t k = max(x, (length_t)1); k <= maxStratum;) {
-
-        (this->*processOriBestPtr)(pair, fw1, fw2, rc1, rc2, pairs, maxFragSize,
-                                   minFragSize, k, minDistNotExplored,
-                                   counters);
-
-        if (!bestFound) {
-            if (!pairs.empty()) {
-                // A best pair has been found
-                best = k;
-                bestFound = true;
-                maxStratum = min(best + x, cutOff1 + cutOff2);
-                minDistNotExplored = k + 1;
-                if (x == 0) {
-                    break;
-                }
-
-                k = maxStratum;
-
-            } else {
-                if (k == maxStratum) {
-                    // no best found and at the end of the loop
-                    break;
-                }
-                // increase the stratum
-                length_t step = (k < 6) ? 2 : 4;
-                k = min(maxStratum, k + x + step);
-            }
+    // Each orientation search returns only its lowest occupied stratum.
+    // Append it and continue above its actual score until best + x.
+    const length_t limit = cutOff1 + cutOff2;
+    length_t first = 0;
+    for (length_t k = 0;;) {
+        vector<PairedTextOccs> next;
+        (this->*processOriBestPtr)(pair, fw1, fw2, rc1, rc2, next, maxFragSize,
+                                   minFragSize, k, first, counters);
+        if (!next.empty()) {
+            const length_t score = next.front().getDistance();
+            if (pairs.empty())
+                best = score;
+            pairs.insert(pairs.end(), make_move_iterator(next.begin()),
+                         make_move_iterator(next.end()));
+            first = score + 1;
         } else {
-            // best was found already, this was best+x so break the loop
-            break;
+            first = k + 1;
         }
+        const length_t last = min(limit, best + x);
+        if (first > last)
+            break;
+        const length_t step = (k == 0) ? 1 : (k < 6 ? 2 : 4);
+        k = pairs.empty() ? min(k + step, last) : last;
     }
 
     if (pairs.empty()) {
@@ -1397,66 +1318,59 @@ vector<PairedTextOccs> SearchStrategy::pairSingleEndedMatchesAll(
     return pairedMatches;
 }
 
-void SearchStrategy::addUnpairedMatches(vector<TextOcc>& allMatches,
-                                        ReadBundle& bundle, PairStatus status,
-                                        length_t maxED, Counters& counters,
+void SearchStrategy::addUnpairedMatches(vector<TextOcc>& first,
+                                        vector<TextOcc>& second, ReadPair& reads,
+                                        length_t maxED1, length_t maxED2,
+                                        Counters& counters,
                                         vector<TextOcc>& unpairedOcc) {
-    vector<TextOcc> temp; // a temp vector with the unpaired matches
-
-    // move the elements of forward and revComp to temp if a
-    // sequence can be assigned
-    for (auto& occ : allMatches) {
-
-        if (!occ.hasCigar()) {
+    auto prepare = [&](vector<TextOcc>& hits, ReadBundle& bundle, length_t maxED) {
+        auto invalid = [&](TextOcc& occ) {
             const auto& seq = bundle.getSequence(occ.getStrand());
-            index.generateCIGAR(occ, counters, seq);
-        }
-
-        const auto& seq = bundle.getSequence(occ.getStrand());
-        if (assignSequence(occ, counters, maxED, seq) != NOT_FOUND) {
-            temp.emplace_back(std::move(occ));
-        }
-    }
-
-    if (temp.empty()) {
-        // probably won't happen but you never know, just create an
-        // unmapped occurrence
-        if (unmappedSAM) {
-            unpairedOcc.emplace_back(
-                TextOcc::createUnmappedSAMOccurrencePE(bundle, status));
-        }
-        return;
-    }
-
-// sort on distance score
-#ifdef DEVELOPER_MODE
-    std::stable_sort(
-#else
-    sort(
-#endif
-        temp.begin(), temp.end(), [](const TextOcc& a, const TextOcc& b) {
+            if (!occ.hasCigar())
+                index.generateCIGAR(occ, counters, seq);
+            return assignSequence(occ, counters, maxED, seq) == NOT_FOUND;
+        };
+        hits.erase(remove_if(hits.begin(), hits.end(), invalid), hits.end());
+        auto byDistance = [](const TextOcc& a, const TextOcc& b) {
             return a.getDistance() < b.getDistance();
-        });
+        };
+#ifdef DEVELOPER_MODE
+        stable_sort(hits.begin(), hits.end(), byDistance);
+#else
+        sort(hits.begin(), hits.end(), byDistance);
+#endif
+    };
+    prepare(first, reads.getBundle1(), maxED1);
+    prepare(second, reads.getBundle2(), maxED2);
 
-    // Get best score and number of times it occurs
-    uint32_t best = temp.front().getDistance();
-    // count the number of occurrences with best score
-    auto bestCount =
-        count_if(temp.begin(), temp.end(), [best](const TextOcc& occ) {
-            return occ.getDistance() == best;
-        });
-
-    // generate SAM lines
-    bool firstOcc = true;
-    for (auto& occ : temp) {
-        occ.generateSAMUnpaired(bundle, bestCount, best, firstOcc,
-                                index.getSeqNames());
-        firstOcc = false;
-    }
-
-    // add the temp occurrences to the unpairedOcc vector
-    unpairedOcc.insert(unpairedOcc.end(), std::make_move_iterator(temp.begin()),
-                       std::make_move_iterator(temp.end()));
+    // Every alignment refers to the other segment's primary alignment, even
+    // when the two hits do not form a concordant pair.
+    unpairedOcc.clear();
+    unpairedOcc.reserve(first.size() + second.size() + 2);
+    auto emit = [&](vector<TextOcc>& hits, ReadBundle& bundle, PairStatus status,
+                    const vector<TextOcc>& mates) {
+        if (hits.empty()) {
+            if (unmappedSAM)
+                unpairedOcc.emplace_back(TextOcc::createUnmappedSAMOccurrencePE(
+                    bundle, status, !mates.empty(),
+                    mates.empty() ? FORWARD_STRAND : mates.front().getStrand()));
+            return;
+        }
+        const auto best = hits.front().getDistance();
+        const auto count =
+            count_if(hits.begin(), hits.end(), [best](const TextOcc& hit) {
+                return hit.getDistance() == best;
+            });
+        const TextOcc* mate = mates.empty() ? nullptr : &mates.front();
+        for (size_t i = 0; i < hits.size(); ++i)
+            hits[i].generateSAMUnpaired(bundle, count, best, i == 0, mate,
+                                        index.getSeqNames());
+    };
+    emit(first, reads.getBundle1(), FIRST_IN_PAIR, second);
+    emit(second, reads.getBundle2(), SECOND_IN_PAIR, first);
+    for (auto* hits : {&first, &second})
+        unpairedOcc.insert(unpairedOcc.end(), make_move_iterator(hits->begin()),
+                           make_move_iterator(hits->end()));
 }
 
 void SearchStrategy::addOneUnmapped(ReadPair& reads, vector<TextOcc>& matches1,
@@ -1618,9 +1532,6 @@ void SearchStrategy::pairDiscordantly(BoolAndVector& fw1, BoolAndVector& rc1,
                               reads.getBundle1().getSeqID() + " and " +
                               reads.getBundle2().getSeqID() + ": " +
                               to_string(matchesFirst * matchesSecond));
-            addUnpairedMatches(fw1.second, rc1.second, fw2.second, rc2.second,
-                               reads, maxED, counters, unpairedOcc);
-
         } else {
             addDiscPairs(fw1.second, rc1.second, fw2.second, rc2.second, pairs,
                          maxED, counters, reads, unpairedOcc);
@@ -1678,7 +1589,7 @@ void SearchStrategy::pairDiscordantlyBest(OccVector& fw1, OccVector& rc1,
 
         // we need to find the pair with the best total distance score
 
-        for (length_t i = 0; i < fw1.size() + fw2.size(); i++) {
+        for (length_t i = 0; i <= max1 + max2; i++) {
             if (i <= max1) {
                 mapStratum(fw1, i, counters, reads.getRead1(), FIRST_IN_PAIR,
                            FORWARD_STRAND);
@@ -1706,7 +1617,7 @@ void SearchStrategy::pairDiscordantlyBest(OccVector& fw1, OccVector& rc1,
                     bestStratum = i;
                     bestFound = true;
                 }
-                if (i == bestStratum + x) {
+                if (i == min(bestStratum + x, max1 + max2)) {
                     return;
                 }
             }
@@ -1732,10 +1643,7 @@ void SearchStrategy::pairDiscordantlyBest(OccVector& fw1, OccVector& rc1,
 
     } else {
         // step 2: add the best mappings as unpaired
-        addUnpairedMatches(best1, reads.getBundle1(), FIRST_IN_PAIR,
-                           fw1.size() - 1, counters, unpairedOcc);
-        addUnpairedMatches(best2, reads.getBundle2(), SECOND_IN_PAIR,
-                           fw2.size() - 1, counters, unpairedOcc);
+        addUnpairedMatches(best1, best2, reads, max1, max2, counters, unpairedOcc);
     }
 }
 

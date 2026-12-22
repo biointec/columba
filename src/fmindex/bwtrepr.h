@@ -20,6 +20,7 @@
 #ifndef BWTREPR_H
 #define BWTREPR_H
 
+#include "../indexio.h"
 #include "../alphabet.h"
 #include "../bitvec.h"
 #include <vector>
@@ -74,13 +75,15 @@ class BWTRepresentation { // e.g. S = 5 for DNA (A,C,G,T + $)
     // Each column is cumulative. For DNA, A, C, G and T are represented
     // by 1111, 0111, 0011 and 0001. The final bit is implicit except at $.
     size_t symbol(size_t k) const {
-        if (k == dollarPos)
+        if (k == dollarPos) {
             return 0;
+        }
         // LF will need the rank counters as soon as the symbol is known.
         bv.prefetchCounts(k);
         size_t c = S - 1;
-        for (size_t i = 0; i < S - 2; ++i)
+        for (size_t i = 0; i < S - 2; ++i) {
             c -= bv(i, k);
+        }
         return c;
     }
 
@@ -130,21 +133,19 @@ class BWTRepresentation { // e.g. S = 5 for DNA (A,C,G,T + $)
 
         ofs.write((char*)&dollarPos, sizeof(dollarPos));
         bv.write(ofs);
+        closeIndexFile(ofs, filename);
     }
 
     /**
      * Load table from disk
      * @param filename File name
      */
-    bool read(const std::string& filename) {
+    bool read(const std::string& filename, size_t expectedLength) {
         std::ifstream ifs(filename, std::ios::binary);
-        if (!ifs)
-            return false;
-
-        ifs.read((char*)&dollarPos, sizeof(dollarPos));
-        bv.read(ifs);
-
-        return true;
+        // The extra bit allows rank queries at the end of the BWT.
+        return ifs.read((char*)&dollarPos, sizeof(dollarPos)) &&
+               dollarPos < expectedLength && bv.read(ifs, expectedLength + 1) &&
+               completeIndexFile(ifs);
     }
 
     bool operator==(const BWTRepresentation& other) const {

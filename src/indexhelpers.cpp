@@ -78,7 +78,7 @@ void TextOcc::generateSAMSingleEnd(const string& seqID, const string& printSeq,
                     seqNames[assignedSequenceID], // reference sequence name
                     pos,         // 1-based pos in reference sequence
                     mapQ,        // mapping quality
-                    stringCIGAR, // CIGAR string
+                    samCigar(),  // CIGAR string
                     printSeq,    // sequence or *
                     printQual,   // quality or *
                     distance,    // AS:i: distance
@@ -150,7 +150,7 @@ void TextOcc::generateSAMPairedEnd(ReadBundle& bundle, uint32_t nPairs,
         pos,               // 1-based pos in reference sequence
         getMapQPairedEnd(nPairs, minScore,
                          mateOcc.getDistance()), // mapping quality
-        stringCIGAR,                             // CIGAR string
+        samCigar(),                              // CIGAR string
         mateAssignedSeq,                         // mate ref seq name
         matePos,                                 // mate pos (1-based)
         sign, insertSize,                        // template length
@@ -215,6 +215,7 @@ TextOcc TextOcc::createUnmappedSAMOccurrencePE(const ReadBundle& bundle,
 
 void TextOcc::generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
                                   uint32_t minScore, bool primaryAlignment,
+                                  const TextOcc* mate,
                                   const vector<string>& seqNames) {
     // generate the SAM line for this occurrence
     // this occurrence was part of a pair, its mate is mapped, but no pair
@@ -235,9 +236,12 @@ void TextOcc::generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
         printQual = "*";
     }
 
-    uint16_t flags = 1;                                // paired flag
-    flags += (pairStatus == FIRST_IN_PAIR ? 64 : 128); // first in pair flag
-    flags |= (!primaryAlignment << 8);                 // set secondary flag
+    uint16_t flags = getFlagsSE(primaryAlignment) | 1;
+    flags |= (pairStatus == FIRST_IN_PAIR ? 64 : 128);
+    if (!mate)
+        flags |= 8;
+    else if (mate->isRevCompl())
+        flags |= 32;
 
     outputLine.clear();
     outputLine.reserve(bundle.getSeqID().length() + bundle.getRead().length() +
@@ -251,7 +255,7 @@ void TextOcc::generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
                     seqNames[assignedSequenceID], // reference sequence name
                     range.getBegin() + 1,         // 1-based pos in ref seq
                     getMapQ(nHits, minScore),     // mapping quality
-                    stringCIGAR,                  // CIGAR string
+                    samCigar(),                   // CIGAR string
                     printSeq,                     // read sequence
                     printQual,                    // read quality
                     distance,                     // alignment score

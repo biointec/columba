@@ -1146,58 +1146,11 @@ class SearchStrategy {
         std::set<length_t>& uTrimmedIds, std::set<length_t>& dTrimmedIds,
         const std::string& uSeq, const std::string& dSeq) const;
 
-    /**
-     * Creates unpaired matches for the current read bundle and adds them to the
-     * unpairedOcc vector.
-     * @param matches the matches of the read
-     * @param bundle the bundle with info of the read
-     * @param status the status within the pair (first or second)
-     * @param maxED the maximum allowed edit distance
-     * @param counters the performance counters
-     * @param unpairedOcc vector with the unpaired occurrences, this will be
-     * updated
-     */
-    void addUnpairedMatches(std::vector<TextOcc>& matches, ReadBundle& bundle,
-                            PairStatus status, length_t maxED,
-                            Counters& counters,
+    // Select both primary hits before formatting either mate's SAM flags.
+    void addUnpairedMatches(std::vector<TextOcc>& first,
+                            std::vector<TextOcc>& second, ReadPair& reads,
+                            length_t maxED1, length_t maxED2, Counters& counters,
                             std::vector<TextOcc>& unpairedOcc);
-
-    /**
-     * Create the unpaired occurrences for the current read and add them to the
-     * unpairedOcc vector.
-     * @param forward the forward matches of the read
-     * @param revComp the reverse complemented matches of the read
-     * @param bundle the bundle with info of the read
-     * @param status the status within the pair (first or second)
-     * @param maxED the maximum allowed edit distance
-     * @param counters the performance counters
-     * @param unpairedOcc vector with the unpaired occurrences, this will be
-     * written to
-     */
-    void addUnpairedMatches(std::vector<TextOcc>& forward,
-                            std::vector<TextOcc>& revComp, ReadBundle& bundle,
-                            PairStatus status, length_t maxED,
-                            Counters& counters,
-                            std::vector<TextOcc>& unpairedOcc) {
-        // combine forward and revComp in a single vector without unnecessary
-        // copying
-        std::vector<TextOcc> allMatches;
-        allMatches.reserve(forward.size() + revComp.size());
-
-        // Move elements from forward and revComp vectors into allMatches
-        allMatches.insert(allMatches.end(),
-                          std::make_move_iterator(forward.begin()),
-                          std::make_move_iterator(forward.end()));
-        allMatches.insert(allMatches.end(),
-                          std::make_move_iterator(revComp.begin()),
-                          std::make_move_iterator(revComp.end()));
-
-        // Clear forward and revComp vectors to release resources
-        forward.clear(), revComp.clear();
-
-        addUnpairedMatches(allMatches, bundle, status, maxED, counters,
-                           unpairedOcc);
-    }
 
     /**
      * Adds unpaired occurrences for both reads. This is needed if no concordant
@@ -1218,12 +1171,11 @@ class SearchStrategy {
                             std::vector<TextOcc>& rc2, ReadPair& reads,
                             length_t maxED, Counters& counters,
                             std::vector<TextOcc>& unpairedOcc) {
-        unpairedOcc.clear();
-        unpairedOcc.reserve(fw1.size() + rc1.size() + fw2.size() + rc2.size());
-        addUnpairedMatches(fw1, rc1, reads.getBundle1(), FIRST_IN_PAIR, maxED,
-                           counters, unpairedOcc);
-        addUnpairedMatches(fw2, rc2, reads.getBundle2(), SECOND_IN_PAIR, maxED,
-                           counters, unpairedOcc);
+        fw1.insert(fw1.end(), std::make_move_iterator(rc1.begin()),
+                   std::make_move_iterator(rc1.end()));
+        fw2.insert(fw2.end(), std::make_move_iterator(rc2.begin()),
+                   std::make_move_iterator(rc2.end()));
+        addUnpairedMatches(fw1, fw2, reads, maxED, maxED, counters, unpairedOcc);
     }
 
     /**
@@ -1455,10 +1407,9 @@ class SearchStrategy {
         length_t maxFragSize, length_t minFragSize, Counters& counters,
         ReadPair& readPair, length_t minIdentity,
         std::vector<TextOcc>& unpairedOcc, bool read2done) {
-        // x = 0, singleEnd = true
         return matchApproxPairedEndBestPlusX(
             readPair, minIdentity, maxFragSize, minFragSize, counters,
-            unpairedOcc, 0, matches1, matches2, true, read2done);
+            unpairedOcc, x, matches1, matches2, true, read2done);
     }
 
     /**
