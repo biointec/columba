@@ -184,6 +184,25 @@ class MapperIO(unittest.TestCase):
             self.assertIn(reads.encode(), run.stdout + run.stderr)
             self.assertEqual(prior.read_text(), "prior")
 
+    def test_missing_parent_does_not_redirect_output(self):
+        prior = self.work / "local.sam"
+        prior.write_text("prior")
+        run = self.map_reads("-f", "ref.fa", "-o", "missing/local.sam")
+        self.assertGreater(run.returncode, 0)
+        self.assertEqual(prior.read_text(), "prior")
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX links")
+    def test_output_must_not_alias_reads(self):
+        reads = self.work / "input.fa"
+        original = f">q\n{self.sequence[:50]}\n"
+        reads.write_text(original)
+        (self.work / "alias.sam").symlink_to(reads.name)
+        os.link(reads, self.work / "alias.log")
+        for args in [("-o", "alias.sam"), ("-l", "alias.log")]:
+            run = self.map_reads("-f", reads, *args)
+            self.assertGreater(run.returncode, 0)
+            self.assertEqual(reads.read_text(), original)
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

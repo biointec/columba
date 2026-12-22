@@ -1003,7 +1003,20 @@ bool processArguments(int argc, char* argv[], Parameters& params) {
         return false;
     }
 
+    // Check before opening the log (which truncates immediately) or starting
+    // a writer that might publish over one of the reads through a symlink.
+    for (const auto& path : {params.outputFile, params.logFile}) {
+        if (sameFile(path, params.firstReadsFile) ||
+            sameFile(path, params.secondReadsFile)) {
+            logger.logError("Refusing to overwrite an input file: " + path);
+            return false;
+        }
+    }
     if (!params.logFile.empty()) {
+        if (sameFile(params.logFile, params.outputFile)) {
+            logger.logError("Log and alignment output must be different files");
+            return false;
+        }
         logger.setLogFile(params.logFile);
     }
 

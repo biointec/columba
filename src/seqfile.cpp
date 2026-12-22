@@ -205,6 +205,32 @@ SeqFile::SeqFile(bool gzipped) : rfHandler(NULL) {
 #endif
 }
 
+bool sameFile(const string& a, const string& b) {
+    if (a.empty() || b.empty())
+        return false;
+    if (a == b)
+        return true;
+#ifdef _WIN32
+    auto identify = [](const string& path, BY_HANDLE_FILE_INFORMATION& info) {
+        HANDLE file = CreateFileA(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                  FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return false;
+        const bool ok = GetFileInformationByHandle(file, &info);
+        CloseHandle(file);
+        return ok;
+    };
+    BY_HANDLE_FILE_INFORMATION x, y;
+    return identify(a, x) && identify(b, y) &&
+           x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+           x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+#else
+    struct stat x, y;
+    return stat(a.c_str(), &x) == 0 && stat(b.c_str(), &y) == 0 &&
+           x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+#endif
+}
+
 OutputDestination::~OutputDestination() {
     if (!temporary.empty())
         std::remove(temporary.c_str());

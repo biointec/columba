@@ -574,6 +574,9 @@ class SeqFile {
     }
 };
 
+// Compare file identities so a symlink or hard link cannot disguise an input.
+bool sameFile(const std::string& a, const std::string& b);
+
 // Publish regular files only after both input and output have closed cleanly.
 class OutputDestination {
     std::string destination;
