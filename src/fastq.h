@@ -92,6 +92,24 @@ class SequenceRecord : public ReadBundle {
     std::function<void(SeqFile&)> writeFunc;
 
   public:
+    // Paired FASTA/FASTQ names may have /1 and /2 suffixes. SAM uses a
+    // single template name for both segments.
+    void matchMateName(SequenceRecord& mate) {
+        if (seqID == mate.seqID)
+            return;
+        const auto n = seqID.size();
+        if (n > 2 && n == mate.seqID.size() &&
+            seqID.compare(n - 2, 2, "/1") == 0 &&
+            mate.seqID.compare(n - 2, 2, "/2") == 0 &&
+            seqID.compare(0, n - 2, mate.seqID, 0, n - 2) == 0) {
+            seqID.resize(n - 2);
+            mate.seqID.resize(n - 2);
+            return;
+        }
+        throw std::runtime_error("Mismatched paired read names: " + seqID +
+                                 " and " + mate.seqID);
+    }
+
     bool readFromFile(SeqFile& input) {
         if (readFunc(input)) {
             if (doTrim)

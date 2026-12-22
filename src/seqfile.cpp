@@ -115,6 +115,7 @@ std::ostream& operator<<(std::ostream& out, const FileType& fileType) {
 
 void RegularReadFileHandler::open(const string& filename, ReadFileMode mode) {
     this->mode = mode;
+    this->filename = filename;
     if (mode == READ)
         fh = fopen(filename.c_str(), "r");
     else
@@ -137,8 +138,9 @@ void RegularReadFileHandler::reset() {
 void RegularReadFileHandler::close() {
     const int result = fclose(fh);
     fh = nullptr;
-    if (mode == WRITE && result != 0)
-        throw runtime_error("Failed to close output");
+    if (result != 0)
+        throw runtime_error(mode == WRITE ? "Failed to close output"
+                                          : "Failed to close input " + filename);
 }
 
 // ============================================================================

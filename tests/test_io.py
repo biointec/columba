@@ -146,6 +146,44 @@ class MapperIO(unittest.TestCase):
             self.assertEqual([int(first[1]), int(second[1])], [1 | 64 | 32, 1 | 128 | 16])
             self.assertEqual(second[9], self.sequence[:100])
 
+    def test_paired_input_validation(self):
+        def record(name):
+            return f"@{name}\tmetadata\n{self.sequence[:50]}\n+\n{'I' * 50}\n"
+
+        first, second = self.work / "first.fq", self.work / "second.fq"
+        first.write_text(record("r/1"))
+        second.write_text(record("r/2").rstrip())
+        args = ("-f", first, "-F", second, "-o", "pair.sam", "-R", "-nI")
+        run = self.map_reads(*args)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([r[0] for r in self.sam_rows("pair.sam")], ["r", "r"])
+
+        # 32 pairs fill exactly one block with a single worker. A missing
+        # final newline must not hide an extra record in the second file.
+        block = record("q") * 32
+        for a, b in [(block.rstrip(), block + record("z")),
+                     (block + record("z"), block),
+                     (record("a"), record("b"))]:
+            first.write_text(a)
+            second.write_text(b)
+            prior = self.work / "pair.sam"
+            prior.write_text("prior")
+            run = self.map_reads(*args)
+            self.assertGreater(run.returncode, 0)
+            self.assertEqual(prior.read_text(), "prior")
+
+    def test_invalid_plain_input_preserves_output(self):
+        (self.work / "dir.fq").mkdir()
+        (self.work / "empty.fa").write_text(f">empty\n>ok\n{self.sequence[:50]}\n")
+        (self.work / "space.fq").write_text("@ok\nA C\n+\nIII\n")
+        for reads in ["dir.fq", "empty.fa", "space.fq"]:
+            prior = self.work / "plain.sam"
+            prior.write_text("prior")
+            run = self.map_reads("-f", reads, "-o", prior)
+            self.assertGreater(run.returncode, 0)
+            self.assertIn(reads.encode(), run.stdout + run.stderr)
+            self.assertEqual(prior.read_text(), "prior")
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.
