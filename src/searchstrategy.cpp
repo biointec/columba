@@ -1318,66 +1318,59 @@ vector<PairedTextOccs> SearchStrategy::pairSingleEndedMatchesAll(
     return pairedMatches;
 }
 
-void SearchStrategy::addUnpairedMatches(vector<TextOcc>& allMatches,
-                                        ReadBundle& bundle, PairStatus status,
-                                        length_t maxED, Counters& counters,
+void SearchStrategy::addUnpairedMatches(vector<TextOcc>& first,
+                                        vector<TextOcc>& second, ReadPair& reads,
+                                        length_t maxED1, length_t maxED2,
+                                        Counters& counters,
                                         vector<TextOcc>& unpairedOcc) {
-    vector<TextOcc> temp; // a temp vector with the unpaired matches
-
-    // move the elements of forward and revComp to temp if a
-    // sequence can be assigned
-    for (auto& occ : allMatches) {
-
-        if (!occ.hasCigar()) {
+    auto prepare = [&](vector<TextOcc>& hits, ReadBundle& bundle, length_t maxED) {
+        auto invalid = [&](TextOcc& occ) {
             const auto& seq = bundle.getSequence(occ.getStrand());
-            index.generateCIGAR(occ, counters, seq);
-        }
-
-        const auto& seq = bundle.getSequence(occ.getStrand());
-        if (assignSequence(occ, counters, maxED, seq) != NOT_FOUND) {
-            temp.emplace_back(std::move(occ));
-        }
-    }
-
-    if (temp.empty()) {
-        // probably won't happen but you never know, just create an
-        // unmapped occurrence
-        if (unmappedSAM) {
-            unpairedOcc.emplace_back(
-                TextOcc::createUnmappedSAMOccurrencePE(bundle, status));
-        }
-        return;
-    }
-
-// sort on distance score
-#ifdef DEVELOPER_MODE
-    std::stable_sort(
-#else
-    sort(
-#endif
-        temp.begin(), temp.end(), [](const TextOcc& a, const TextOcc& b) {
+            if (!occ.hasCigar())
+                index.generateCIGAR(occ, counters, seq);
+            return assignSequence(occ, counters, maxED, seq) == NOT_FOUND;
+        };
+        hits.erase(remove_if(hits.begin(), hits.end(), invalid), hits.end());
+        auto byDistance = [](const TextOcc& a, const TextOcc& b) {
             return a.getDistance() < b.getDistance();
-        });
+        };
+#ifdef DEVELOPER_MODE
+        stable_sort(hits.begin(), hits.end(), byDistance);
+#else
+        sort(hits.begin(), hits.end(), byDistance);
+#endif
+    };
+    prepare(first, reads.getBundle1(), maxED1);
+    prepare(second, reads.getBundle2(), maxED2);
 
-    // Get best score and number of times it occurs
-    uint32_t best = temp.front().getDistance();
-    // count the number of occurrences with best score
-    auto bestCount =
-        count_if(temp.begin(), temp.end(), [best](const TextOcc& occ) {
-            return occ.getDistance() == best;
-        });
-
-    // generate SAM lines
-    bool firstOcc = true;
-    for (auto& occ : temp) {
-        occ.generateSAMUnpaired(bundle, bestCount, best, firstOcc,
-                                index.getSeqNames());
-        firstOcc = false;
-    }
-
-    // add the temp occurrences to the unpairedOcc vector
-    unpairedOcc.insert(unpairedOcc.end(), std::make_move_iterator(temp.begin()),
-                       std::make_move_iterator(temp.end()));
+    // Every alignment refers to the other segment's primary alignment, even
+    // when the two hits do not form a concordant pair.
+    unpairedOcc.clear();
+    unpairedOcc.reserve(first.size() + second.size() + 2);
+    auto emit = [&](vector<TextOcc>& hits, ReadBundle& bundle, PairStatus status,
+                    const vector<TextOcc>& mates) {
+        if (hits.empty()) {
+            if (unmappedSAM)
+                unpairedOcc.emplace_back(TextOcc::createUnmappedSAMOccurrencePE(
+                    bundle, status, !mates.empty(),
+                    mates.empty() ? FORWARD_STRAND : mates.front().getStrand()));
+            return;
+        }
+        const auto best = hits.front().getDistance();
+        const auto count =
+            count_if(hits.begin(), hits.end(), [best](const TextOcc& hit) {
+                return hit.getDistance() == best;
+            });
+        const TextOcc* mate = mates.empty() ? nullptr : &mates.front();
+        for (size_t i = 0; i < hits.size(); ++i)
+            hits[i].generateSAMUnpaired(bundle, count, best, i == 0, mate,
+                                        index.getSeqNames());
+    };
+    emit(first, reads.getBundle1(), FIRST_IN_PAIR, second);
+    emit(second, reads.getBundle2(), SECOND_IN_PAIR, first);
+    for (auto* hits : {&first, &second})
+        unpairedOcc.insert(unpairedOcc.end(), make_move_iterator(hits->begin()),
+                           make_move_iterator(hits->end()));
 }
 
 void SearchStrategy::addOneUnmapped(ReadPair& reads, vector<TextOcc>& matches1,
@@ -1539,9 +1532,6 @@ void SearchStrategy::pairDiscordantly(BoolAndVector& fw1, BoolAndVector& rc1,
                               reads.getBundle1().getSeqID() + " and " +
                               reads.getBundle2().getSeqID() + ": " +
                               to_string(matchesFirst * matchesSecond));
-            addUnpairedMatches(fw1.second, rc1.second, fw2.second, rc2.second,
-                               reads, maxED, counters, unpairedOcc);
-
         } else {
             addDiscPairs(fw1.second, rc1.second, fw2.second, rc2.second, pairs,
                          maxED, counters, reads, unpairedOcc);
@@ -1653,10 +1643,7 @@ void SearchStrategy::pairDiscordantlyBest(OccVector& fw1, OccVector& rc1,
 
     } else {
         // step 2: add the best mappings as unpaired
-        addUnpairedMatches(best1, reads.getBundle1(), FIRST_IN_PAIR,
-                           fw1.size() - 1, counters, unpairedOcc);
-        addUnpairedMatches(best2, reads.getBundle2(), SECOND_IN_PAIR,
-                           fw2.size() - 1, counters, unpairedOcc);
+        addUnpairedMatches(best1, best2, reads, max1, max2, counters, unpairedOcc);
     }
 }
 

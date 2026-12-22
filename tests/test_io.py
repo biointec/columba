@@ -133,6 +133,19 @@ class MapperIO(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertCountEqual([row[2] for row in self.sam_rows("pair.sam")], expected)
 
+    def test_unpaired_sam_strands(self):
+        # The reverse hit precedes the forward hit, incompatible with FR.
+        reverse = self.sequence[:100].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "a.fa").write_text(f">q\n{self.sequence[200:300]}\n")
+        (self.work / "b.fa").write_text(f">q\n{reverse}\n")
+        for flags in ([], ["-a", "all"]):
+            run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-nI",
+                                 "-o", "strands.sam", *flags)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            first, second = self.sam_rows("strands.sam")
+            self.assertEqual([int(first[1]), int(second[1])], [1 | 64 | 32, 1 | 128 | 16])
+            self.assertEqual(second[9], self.sequence[:100])
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.

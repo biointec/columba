@@ -608,10 +608,12 @@ class TextOcc {
      * @param nHits The number of other matches.
      * @param minScore The score of the best match.
      * @param primaryAlignment Indicates whether this is the primary alignment
+     * @param mate Primary hit of the other segment, or nullptr if unmapped.
      * @param seqNames the vector with all the reference sequence names
      */
     void generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
                              uint32_t minScore, bool primaryAlignment,
+                             const TextOcc* mate,
                              const std::vector<std::string>& seqNames);
 
     /**

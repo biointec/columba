@@ -215,6 +215,7 @@ TextOcc TextOcc::createUnmappedSAMOccurrencePE(const ReadBundle& bundle,
 
 void TextOcc::generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
                                   uint32_t minScore, bool primaryAlignment,
+                                  const TextOcc* mate,
                                   const vector<string>& seqNames) {
     // generate the SAM line for this occurrence
     // this occurrence was part of a pair, its mate is mapped, but no pair
@@ -235,9 +236,12 @@ void TextOcc::generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
         printQual = "*";
     }
 
-    uint16_t flags = 1;                                // paired flag
-    flags += (pairStatus == FIRST_IN_PAIR ? 64 : 128); // first in pair flag
-    flags |= (!primaryAlignment << 8);                 // set secondary flag
+    uint16_t flags = getFlagsSE(primaryAlignment) | 1;
+    flags |= (pairStatus == FIRST_IN_PAIR ? 64 : 128);
+    if (!mate)
+        flags |= 8;
+    else if (mate->isRevCompl())
+        flags |= 32;
 
     outputLine.clear();
     outputLine.reserve(bundle.getSeqID().length() + bundle.getRead().length() +
