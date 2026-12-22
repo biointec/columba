@@ -44,6 +44,33 @@ class MapperIO(unittest.TestCase):
         finally:
             path.write_bytes(original)
 
+    def test_omitted_cigar(self):
+        # A non-exact hit used to leave an empty SAM field and XA component.
+        seq = self.sequence
+        (self.work / "two.fa").write_text(f">r1\n{seq}\n>r2\n{seq}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "dup", "-f", "two.fa"],
+                       cwd=self.work, check=True, stdout=subprocess.PIPE, timeout=30)
+        replacement = "C" if seq[85] == "A" else "A"
+        first = seq[40:85] + replacement + seq[86:140]
+        second = seq[210:310].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "a.fa").write_text(f">one\n{first}\n")
+        (self.work / "b.fa").write_text(f">one\n{second}\n")
+        for options, count in [((), 2), (("-XA",), 1), (("-F", "b.fa", "-nI"), 4)]:
+            with self.subTest(options=options):
+                run = self.map_reads("-f", "a.fa", "-nC", *options,
+                                     "-o", "noc.sam", index="dup")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                rows = [line.split("\t") for line in
+                        (self.work / "noc.sam").read_text().splitlines()
+                        if not line.startswith("@")]
+                self.assertEqual(len(rows), count)
+                self.assertTrue(all(not int(row[1]) & 4 and row[5] == "*"
+                                    for row in rows))
+                self.assertIn("NM:i:1", rows[0])
+                if "-XA" in options:
+                    self.assertTrue(any(tag.startswith("XA:Z:") and ",*,1;" in tag
+                                        for tag in rows[0]))
+
     def test_truncated_reference(self):
         self.check_truncated_index(".txt.bin")
 
@@ -261,6 +288,34 @@ class MapperIO(unittest.TestCase):
             run = self.map_reads("-f", "tiny.fa", "-R", "-t", "8", "-o", "tiny.sam")
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"\none\t", (self.work / "tiny.sam").read_bytes())
+
+    def test_one_unambiguous_pair_has_finite_bounds(self):
+        for mate, start in enumerate((0, 100)):
+            (self.work / f"one{mate}.fa").write_text(
+                f">pair\n{self.sequence[start:start + 50]}\n")
+        run = self.map_reads("-f", "one0.fa", "-F", "one1.fa", "-o", "one.sam")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        log = run.stdout + run.stderr
+        self.assertIn(b"Standard deviation of detected fragment size: 0\n", log)
+        self.assertIn(b"Max fragment size: 150\n", log)
+        self.assertIn(b"Min fragment size: 150\n", log)
+
+    def test_inference_uses_first_750_unambiguous_pairs(self):
+        # The sample ends inside a chunk. Extra pairs in flight have a
+        # different fragment size and must not affect the inferred bounds.
+        for mate in (0, 1):
+            with (self.work / f"infer{mate}.fa").open("w") as reads:
+                for i in range(1500):
+                    start = i % 200 + mate * (100 if i < 750 else 200)
+                    reads.write(f">p{i}\n{self.sequence[start:start + 50]}\n")
+        for threads in ("1", "6"):
+            run = self.map_reads("-f", "infer0.fa", "-F", "infer1.fa",
+                                 "-R", "-t", threads, "-I", "100", "-o", "infer.sam")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            for bound in (b"Min", b"Max"):
+                self.assertIn(bound + b" fragment size: 150\n", run.stdout + run.stderr)
+            rows = (self.work / "infer.sam").read_text().splitlines()
+            self.assertEqual(sum(not line.startswith("@") for line in rows), 3000)
 
     def test_ordered_pairs_after_inference(self):
         names = [f"r{i}" for i in range(6000)]

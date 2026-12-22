@@ -407,6 +407,12 @@ class TextOcc {
         }
     }
 
+    // An empty string marks an uncomputed CIGAR internally. SAM and XA
+    // require a placeholder in that case, including for approximate hits.
+    const char* samCigar() const {
+        return stringCIGAR.empty() ? "*" : stringCIGAR.c_str();
+    }
+
     /**
      * Gets the string that represents this occurrence in the XA tag of the SAM
      * format. XA tag format: rname,pos,CIGAR,NM; The sign of pos indicates the
@@ -417,7 +423,7 @@ class TextOcc {
         char sign = (isRevCompl()) ? '-' : '+';
         return fmt::format("{},{}{},{},{};", seqNames[assignedSequenceID], sign,
                            range.getBegin() + 1, // SAM is 1-based
-                           stringCIGAR, distance);
+                           samCigar(), distance);
     }
 
   public:

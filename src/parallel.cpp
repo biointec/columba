@@ -209,12 +209,14 @@ void threadEntryPairedEnd(Reader& myReader, OutputWriter& myWriter,
  * processed first read does not have an unambiguous match.
  */
 struct InferParametersProcessedChunk {
+    vector<size_t> unambiguous; // first read offsets in output.getRecords()
     vector<ReadPair> readPairs; // the read pairs processed in this chunk
     OutputChunk output; // the outputChunk with the single-ended occurrences
     vector<bool> boolsRead2Done; // whether the second read was processed
                                  // for each pair
 
     void clear() {
+        unambiguous.clear();
         readPairs.clear();
         output.clear();
         boolsRead2Done.clear();
@@ -436,14 +438,18 @@ void inferPairedEndParameters(Parameters& params, vector<length_t>& fragSizes,
                             PE_STD_DEV_CONSIDERED * medianAbsDev;
                  });
 
-    // calculate the mean and standard deviation of the filtered fragment
-    // sizes
-    meanInsertSize = average(filteredFragSizes);
-    stddevInsertSize = stddev(filteredFragSizes, meanInsertSize);
-
-    if (meanInsertSize == 0 || stddevInsertSize == 0) {
+    // A zero median absolute deviation can leave the filtered set empty.
+    // Avoid taking the mean of an empty set or dividing by n - 1 for n = 1.
+    if (filteredFragSizes.size() >= 2) {
+        meanInsertSize = average(filteredFragSizes);
+        stddevInsertSize = stddev(filteredFragSizes, meanInsertSize);
+    }
+    if (filteredFragSizes.size() < 2 || meanInsertSize == 0 ||
+        stddevInsertSize == 0) {
         meanInsertSize = average(fragSizes);
-        stddevInsertSize = stddev(fragSizes, meanInsertSize);
+        stddevInsertSize = fragSizes.size() > 1
+                               ? stddev(fragSizes, meanInsertSize)
+                               : 0;
     }
 
     // set the max and min insert size
@@ -477,10 +483,6 @@ void inferPairedEndParameters(Parameters& params, vector<length_t>& fragSizes,
 class InferParametersQueue {
   private:
     Reader& myReader; // The reader to read the input from
-
-    mutex fragSizesAndOrientationsMutex;
-    vector<length_t> fragSizes;       // vector of fragment sizes
-    vector<Orientation> orientations; // vector of orientations
 
     // Progress reports read both counters, so keep them under one lock.
     mutex progressMutex;
@@ -585,38 +587,38 @@ class InferParametersQueue {
             make_move_iterator(processedChunks.end()));
     }
 
-    /**
-     * Thread-safely add the fragment sizes and orientations to this queue.
-     * Should be called after getNextChunk returns false.
-     * @param fragSizes The vector of fragment sizes. Will be made invalid.
-     * @param orientations The vector of orientations Will be made invalid.
-     */
-    void addFragmentsAndOrientations(vector<length_t>&& fragSizes,
-                                     vector<Orientation>&& orientations) {
-        assert(fragSizes.size() == orientations.size());
-        lock_guard<mutex> lock(fragSizesAndOrientationsMutex);
-        // Use move semantics to avoid copying
-        this->fragSizes.insert(this->fragSizes.end(),
-                               make_move_iterator(fragSizes.begin()),
-                               make_move_iterator(fragSizes.end()));
-        this->orientations.insert(this->orientations.end(),
-                                  make_move_iterator(orientations.begin()),
-                                  make_move_iterator(orientations.end()));
-    }
-
-    /**
-     * Infer the paired-end parameters (orientation, max and min insert
-     * size) and set it in the Parameters object. Should be called after all
-     * worker threads have called addFragmentsAndOrientations.
-     * @param params The Parameters object
-     * @param meanInsertSize The mean insert size (output parameter)
-     * @param stddevInsertSize The standard deviation of the insert size (output
-     * parameter)
-     *
-     */
+    // Called after all inference workers have joined, before paired replay.
     void inferParameters(Parameters& params, float& meanInsertSize,
                          float& stddevInsertSize) {
-        lock_guard<mutex> lock(fragSizesAndOrientationsMutex);
+        // Workers finish in arbitrary order and may finish extra chunks.
+        // Sample the same input prefix regardless of scheduling or chunk size.
+        // Replay also needs this order to avoid blocking the ordered writer.
+        sort(processedChunks.begin(), processedChunks.end(),
+             [](const InferParametersProcessedChunk& a,
+                const InferParametersProcessedChunk& b) {
+                 return a.output.getChunkID() < b.output.getChunkID();
+             });
+
+        vector<length_t> fragSizes;
+        vector<Orientation> orientations;
+        size_t offset = 0;
+        for (const auto& chunk : processedChunks) {
+            const auto& records = chunk.output.getRecords();
+            for (size_t i : chunk.unambiguous) {
+                if (offset + i + 2 > PE_MAX_READS_FOR_INFERENCE ||
+                    fragSizes.size() == PE_NUMBER_PAIRS_FOR_INFERENCE) {
+                    break;
+                }
+                addFragmentAndOrientation(records[i].outputOcc->front(),
+                                          records[i + 1].outputOcc->front(),
+                                          fragSizes, orientations);
+            }
+            offset += records.size();
+            if (offset >= PE_MAX_READS_FOR_INFERENCE ||
+                fragSizes.size() == PE_NUMBER_PAIRS_FOR_INFERENCE) {
+                break;
+            }
+        }
         inferPairedEndParameters(params, fragSizes, orientations,
                                  meanInsertSize, stddevInsertSize);
     }
@@ -624,9 +626,6 @@ class InferParametersQueue {
     /**
      * Thread-safely gets the next InferParametersProcessedChunk to process
      * paired-end. If no more output chunks are available false is returned.
-     * The very first call to this function ensures that the processedChunks
-     * are sorted based on the chunkID of the encapsulated outputChunks.
-     * Such that the chunks are processed in the same order.
      * @param output The output chunk to process in paired-end mode (output
      * parameter)
      */
@@ -637,15 +636,6 @@ class InferParametersQueue {
         if (nextOutputToGive >= processedChunks.size()) {
             return false;
         }
-        // Workers append batches in completion order. If a missing early
-        // chunk stays behind a full writer queue, all workers can block.
-        if (nextOutputToGive == 0) {
-            sort(processedChunks.begin(), processedChunks.end(),
-                 [](const InferParametersProcessedChunk& a,
-                    const InferParametersProcessedChunk& b) {
-                     return a.output.getChunkID() < b.output.getChunkID();
-                 });
-        }
         output = std::move(processedChunks[nextOutputToGive]);
         nextOutputToGive++;
         return true;
@@ -654,16 +644,12 @@ class InferParametersQueue {
 
 /**
  * Class for a worker thread that processes reads single-ended for inferring
- * the paired-end parameters. It keeps track of their own vectors of info
- * about reads, outputChunks from single-end processing, fragment sizes and
- * orientations.
+ * the paired-end parameters.
  */
 class InferParametersWorker {
   private:
     // the processed chunks for inferring the parameters
     vector<InferParametersProcessedChunk> processedChunks = {};
-    vector<length_t> fragSizes = {};       // vector of fragment sizes
-    vector<Orientation> orientations = {}; // vector of orientations
 
     std::unique_ptr<SearchStrategy>& strategy; // The search strategy to use
     length_t maxEDOrIdentity; // The maximum edit distance or minimum
@@ -673,12 +659,8 @@ class InferParametersWorker {
     std::thread thread; // The worker thread
 
     /**
-     * The worker thread function. Processes the input chunks single-ended
-     * and if a pair is mapped unambiguously, adds the fragment size and
-     * orientation to the vectors as well as increments the number of
-     * unambiguously mapped pairs in the queue. If no more input chunks need
-     * to be processed. This thread will dump all its local info to the
-     * queue such that parameters can be inferred.
+     * Keep offsets of unambiguous pairs so the queue can sample them
+     * in input order after all workers finish.
      * @param queue The queue to get input chunks from and to dump the local
      * output to
      */
@@ -706,11 +688,9 @@ class InferParametersWorker {
             // Record processing time
             queue.addProcessingTime(elapsed);
 
-            // iterate over the output records and add the fragment sizes if
-            // unique pair
+            // Record both mates only when each maps unambiguously.
             const auto& records = processedChunk.output.getRecords();
             for (length_t i = 0; i < records.size(); i += 2) {
-                const auto& outRecord1 = records[i];
                 const auto& outRecord2 = records[i + 1];
 
                 // we consider the pairs for which both reads have an
@@ -718,11 +698,7 @@ class InferParametersWorker {
                 if (processedChunk.boolsRead2Done[i / 2] &&
                     hasUnambiguousMatchInFirstFile(*outRecord2.outputOcc,
                                                    strategy)) {
-                    const auto& match1 = outRecord1.outputOcc->front();
-                    const auto& match2 = outRecord2.outputOcc->front();
-
-                    addFragmentAndOrientation(match1, match2, fragSizes,
-                                              orientations);
+                    processedChunk.unambiguous.push_back(i);
                     queue.unambiguousPairsIncrement();
                 }
             }
@@ -732,11 +708,7 @@ class InferParametersWorker {
             processedChunks.emplace_back(std::move(processedChunk));
         }
 
-        // termination signal received, add the processed chunks and
-        // fragSizes and Orientations to the queue
         queue.addProcessedChunks(std::move(processedChunks));
-        queue.addFragmentsAndOrientations(std::move(fragSizes),
-                                          std::move(orientations));
     }
 
   public:

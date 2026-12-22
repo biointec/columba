@@ -78,7 +78,7 @@ void TextOcc::generateSAMSingleEnd(const string& seqID, const string& printSeq,
                     seqNames[assignedSequenceID], // reference sequence name
                     pos,         // 1-based pos in reference sequence
                     mapQ,        // mapping quality
-                    stringCIGAR, // CIGAR string
+                    samCigar(),  // CIGAR string
                     printSeq,    // sequence or *
                     printQual,   // quality or *
                     distance,    // AS:i: distance
@@ -150,7 +150,7 @@ void TextOcc::generateSAMPairedEnd(ReadBundle& bundle, uint32_t nPairs,
         pos,               // 1-based pos in reference sequence
         getMapQPairedEnd(nPairs, minScore,
                          mateOcc.getDistance()), // mapping quality
-        stringCIGAR,                             // CIGAR string
+        samCigar(),                              // CIGAR string
         mateAssignedSeq,                         // mate ref seq name
         matePos,                                 // mate pos (1-based)
         sign, insertSize,                        // template length
@@ -255,7 +255,7 @@ void TextOcc::generateSAMUnpaired(ReadBundle& bundle, uint32_t nHits,
                     seqNames[assignedSequenceID], // reference sequence name
                     range.getBegin() + 1,         // 1-based pos in ref seq
                     getMapQ(nHits, minScore),     // mapping quality
-                    stringCIGAR,                  // CIGAR string
+                    samCigar(),                   // CIGAR string
                     printSeq,                     // read sequence
                     printQual,                    // read quality
                     distance,                     // alignment score

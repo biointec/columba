@@ -382,7 +382,7 @@ Unmapped reads are given a SAM record with the unmapped flag set.
 If you are not interested in unmapped records, you can choose to suppress them with the `-nU` (`--no-unmapped`) flag.
 This option can slightly improve Columba's runtime.
 
-In Columba, each SAM record has a CIGAR string.
+When CIGAR calculation is disabled, Columba writes `*` for unavailable CIGAR strings. Some tools, including SAMtools, treat such records as unmapped. Enable CIGAR calculation when passing alignments to these tools.
 The calculation of this string takes some time.
 If you are not interested in the CIGAR string you can suppress its calculation using the `-nC` (`--no-cigar`)flag in Columba Vanilla. 
 In Columba RLC the CIGAR string is not calculated by default, you can activate its calculation by using the `-aC`(`--activate-CIGAR`) flag.  
