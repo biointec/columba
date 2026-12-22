@@ -631,8 +631,11 @@ bool SearchStrategy::findBestAlignments(const ReadBundle& bundle,
 
     // processSeq fills all missing distances through k. Check every newly
     // covered stratum, including zero and hits cached during pair inference.
+    // A read that maps needs a search up to at least x (it must reach
+    // best + x >= x), so start there instead of stepping through smaller
+    // distances. The strata below x are still checked, as first starts at 0.
     uint32_t first = 0;
-    for (uint32_t k = 0;;) {
+    for (uint32_t k = std::min(x, cutOff);;) {
         processSeq(read, status, FORWARD_STRAND, k, ovFW, counters);
         processSeq(revC, status, REVERSE_C_STRAND, k, ovRC, counters);
         for (uint32_t l = first; l <= std::min(k, best + x); ++l) {
@@ -1066,7 +1069,9 @@ vector<PairedTextOccs> SearchStrategy::matchApproxPairedEndBestPlusX(
     // Append it and continue above its actual score until best + x.
     const length_t limit = cutOff1 + cutOff2;
     length_t first = 0;
-    for (length_t k = 0;;) {
+    // As above, no search below x is needed. The strata below x are still
+    // covered because first starts at 0.
+    for (length_t k = min(x, limit);;) {
         vector<PairedTextOccs> next;
         (this->*processOriBestPtr)(pair, fw1, fw2, rc1, rc2, next, maxFragSize,
                                    minFragSize, k, first, counters);
