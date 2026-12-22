@@ -19,6 +19,9 @@
  ******************************************************************************/
 
 #include "searchstrategy.h"
+#ifndef RUN_LENGTH_COMPRESSION
+#include "weightedsearches.h"
+#endif
 #include "logger.h"    // for Logger, logger
 #include "substring.h" // for Substring
 
@@ -2168,4 +2171,27 @@ void CustomSearchStrategy::sanityCheck(bool verbose) const {
                                 to_string(K));
         }
     }
+}
+
+const vector<Search>& DynamicColumbaStrategy::createSearches(
+    unsigned int k, const vector<SARangePair>& ranges) const {
+#ifndef RUN_LENGTH_COMPRESSION
+    // Keep the existing schemes outside the configurations used for training.
+    if (k >= 10 && k <= 13 && dynamicSingleEnd && distanceMetric == EDIT &&
+        index.getSwitchPoint() == 4 && ranges.size() == k + 1) {
+        if (getMappingMode() == ALL) {
+            switch (k) {
+            case 10:
+                return weighted::all10().createSearches(k, ranges);
+            case 11:
+                return weighted::all11().createSearches(k, ranges);
+            case 12:
+                return weighted::all12().createSearches(k, ranges);
+            case 13:
+                return weighted::all13().createSearches(k, ranges);
+            }
+        }
+    }
+#endif
+    return MultipleSchemesStrategy::createSearches(k, ranges);
 }

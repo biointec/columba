@@ -2418,14 +2418,15 @@ class MultipleSchemes {
      * @param strategy the strategy to take the scheme from
      * @param k the maximum number of errors
      */
-    MultipleSchemes(const SearchStrategy& strategy, unsigned int k) : k(k) {
-        std::vector<SARangePair> dummyRanges;
-        const auto& searches = strategy.createSearches(k, dummyRanges);
-        SearchScheme scheme(searches, k);
-        numParts = scheme.getNumParts();
-        SearchScheme reversedScheme = scheme.mirrorPiStrings();
-        schemes.push_back(scheme);
-        schemes.push_back(reversedScheme);
+    MultipleSchemes(const SearchStrategy& strategy, unsigned int k)
+        : MultipleSchemes(strategy.createSearches(k, {}), k) {
+    }
+
+    // Built-in tables use the same mirror and critical-part selection.
+    MultipleSchemes(const std::vector<Search>& searches, unsigned int k) : k(k) {
+        schemes.emplace_back(searches, k);
+        numParts = schemes.front().getNumParts();
+        schemes.push_back(schemes.front().mirrorPiStrings());
     }
 
     /**
@@ -3657,14 +3658,17 @@ class DynamicColumbaStrategy : public MultipleSchemesStrategy {
                                    {0, 1, 3, 3, 6, 6, 6}, 6)};
     }
 
-    /**
-     * @brief Create a new dynamic Columba strategy.
-     */
-    DynamicColumbaStrategy(SearchStrategy* strategy)
-        : MultipleSchemesStrategy(strategy) {
+    const bool dynamicSingleEnd;
+
+    DynamicColumbaStrategy(SearchStrategy* strategy, bool dynamicSingleEnd)
+        : MultipleSchemesStrategy(strategy), dynamicSingleEnd(dynamicSingleEnd) {
     }
 
   public:
+    const std::vector<Search>&
+    createSearches(unsigned int k,
+                   const std::vector<SARangePair>& ranges) const override;
+
     /**
      * Statically create a pointer to dynamic columba strategy.
      * @param index the index to use
@@ -3678,7 +3682,8 @@ class DynamicColumbaStrategy : public MultipleSchemesStrategy {
                                  DistanceMetric metric, MappingMode mode,
                                  SequencingMode sMode) {
         ColumbaSearchStrategy columbaStrategy(index, p, metric, mode, sMode);
-        auto instance = new DynamicColumbaStrategy(&columbaStrategy);
+        auto instance = new DynamicColumbaStrategy(
+            &columbaStrategy, p == DYNAMIC && sMode == SINGLE_END);
 
         instance->addScheme(SearchScheme(getMidSearch2(), 2));
         instance->addScheme(SearchScheme(getMidSearch4(), 4));
