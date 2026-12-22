@@ -200,6 +200,40 @@ class MapperIO(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertCountEqual([row[2] for row in self.sam_rows("pair.sam")], expected)
 
+    def test_all_unpaired_interval_sets(self):
+        # Both mapped but incompatible with FR, then either mate absent.
+        # Compare each mapped mate with standalone ALL, including MAPQ.
+        a = self.sequence[200:300]
+        b = self.sequence[40:140].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        for first, second in [(a, b), (a, "N" * 100), ("N" * 100, b)]:
+            for name, seq in [("a", first), ("b", second)]:
+                (self.work / f"{name}.fa").write_text(f">q\n{seq}\n")
+            for full in (False, True):
+                env = os.environ.copy()
+                env.pop("COLUMBA_FULL_INTERVALS", None)
+                if full:
+                    env["COLUMBA_FULL_INTERVALS"] = "1"
+
+                def mapped(path, *args):
+                    run = self.map_reads("-a", "all", "-e", "2", *args,
+                                         "-o", path, env=env)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    rows = self.sam_rows(path)
+                    self.assertFalse(any(int(r[1]) & 2 for r in rows))
+                    return [r for r in rows if not int(r[1]) & 4]
+
+                def key(r):
+                    return (int(r[1]) & 16, *r[2:6],
+                            next(s for s in r if s.startswith("NM:")))
+
+                pairs = mapped("paired.sam", "-f", "a.fa", "-F", "b.fa", "-nI")
+                for name, bit in [("a", 64), ("b", 128)]:
+                    single = mapped("single.sam", "-f", name + ".fa")
+                    self.assertCountEqual([key(r) for r in single],
+                                          [key(r) for r in pairs if int(r[1]) & bit])
+                    if single:
+                        self.assertEqual(len(single), 13 if full else 1)
+
     def test_unpaired_sam_strands(self):
         # The reverse hit precedes the forward hit, incompatible with FR.
         reverse = self.sequence[:100].translate(str.maketrans("ACGT", "TGCA"))[::-1]

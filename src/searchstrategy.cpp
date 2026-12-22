@@ -96,6 +96,23 @@ template <class Hit> void compact(vector<Hit>& hits) {
     }
     hits.erase(hits.begin() + dst, hits.end());
 }
+
+// Only for a complete set of intervals on one strand, after pairing is
+// ruled out. A cheaper one-base neighbor witnesses strict dominance.
+void compactStrand(vector<TextOcc>& hits) {
+    if (hits.size() < 2 || std::getenv("COLUMBA_FULL_INTERVALS"))
+        return;
+    const auto flags = interval_pairing::improvements<TextOcc>(hits, nullptr);
+    size_t dst = 0;
+    for (size_t i = 0; i < hits.size(); ++i) {
+        if (flags[i])
+            continue;
+        if (dst != i)
+            hits[dst] = std::move(hits[i]);
+        ++dst;
+    }
+    hits.erase(hits.begin() + dst, hits.end());
+}
 } // namespace
 #endif
 
@@ -575,6 +592,9 @@ void SearchStrategy::matchApproxAllMap(ReadBundle& bundle, length_t maxED,
         for (auto strand : {FORWARD_STRAND, REVERSE_C_STRAND}) {
             const auto& read = bundle.getSequence(strand);
             auto hits = mapRead(read, maxED, counters, FIRST_IN_PAIR, strand);
+            // Inference replay still needs the entire interval set.
+            if (generateSAMLines)
+                compactStrand(hits);
             for (auto& h : hits) {
                 if (generateSAMLines)
                     index.generateCIGAR(h, counters, read);
@@ -1499,6 +1519,11 @@ void SearchStrategy::addUnpairedMatches(vector<TextOcc>& first,
 #else
         sort(hits.begin(), hits.end(), byDistance);
 #endif
+#ifndef RUN_LENGTH_COMPRESSION
+        // Filter after ranking to preserve the original primary tie choice.
+        if (mode == ALL && distanceMetric == EDIT)
+            compact(hits);
+#endif
     };
     prepare(first, reads.getBundle1(), maxED1);
     prepare(second, reads.getBundle2(), maxED2);
@@ -1709,6 +1734,14 @@ void SearchStrategy::pairDiscordantly(BoolAndVector& fw1, BoolAndVector& rc1,
     } else if (!firstMapped && !secondMapped) {
         addBothUnmapped(reads, pairs);
     } else {
+#ifndef RUN_LENGTH_COMPRESSION
+        if (distanceMetric == EDIT) {
+            compactStrand(fw1.second);
+            compactStrand(rc1.second);
+            compactStrand(fw2.second);
+            compactStrand(rc2.second);
+        }
+#endif
         addOneUnmapped(reads, fw1.second, rc1.second, fw2.second, rc2.second,
                        pairs, maxED, counters);
     }
@@ -1919,10 +1952,6 @@ void SearchStrategy::generateOutputSingleEnd(vector<TextOcc>& occs,
 
     // keep only the occurrences that have an assigned sequence
     occs = std::move(assignedOccs);
-#ifndef RUN_LENGTH_COMPRESSION
-    if (distanceMetric == EDIT)
-        compact(occs);
-#endif
 
     if (occs.empty()) {
         if (unmappedSAM) {
