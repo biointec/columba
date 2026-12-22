@@ -2190,6 +2190,9 @@ const vector<Search>& DynamicColumbaStrategy::createSearches(
             case 13:
                 return weighted::all13().createSearches(k, ranges);
             }
+        } else if (x == 0 && k >= 12 && weighted::preferInterior(ranges)) {
+            const auto& schemes = k == 12 ? weighted::best12() : weighted::best13();
+            return schemes.createSearches(k, ranges);
         }
     }
 #endif
