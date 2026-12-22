@@ -438,6 +438,9 @@ if(NOT RUN_LENGTH_COMPRESSION)
 
         add_executable(test_encodedtext tests/test_encodedtext.cpp)
         add_test(NAME encodedtext COMMAND test_encodedtext)
+        add_executable(test_weightedsearches tests/test_weightedsearches.cpp)
+        target_link_libraries(test_weightedsearches AuxiliaryClasses)
+        add_test(NAME weightedsearches COMMAND test_weightedsearches)
         add_test(NAME mapper_io
                  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_io.py"
                          "$<TARGET_FILE_DIR:columba>" -v)

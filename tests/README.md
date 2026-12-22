@@ -16,7 +16,9 @@ cmake --build build-tests --parallel 2
 To test 64-bit positions without zlib, use a separate build directory and add
 `-DTHIRTY_TWO=OFF -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON` to the configure command.
 
-The C++ test checks packed text at word boundaries. The Python suite builds
+The C++ tests check packed text at word boundaries and enumerate all error
+distributions for the weighted search schemes. They also check reflection and
+the BEST selection threshold. The Python suite builds
 small synthetic indexes in a temporary directory and tests the mapper and
 index builder. Use `ctest -V` in the build directory to see individual test
 names and skips. The tests use no external datasets or timing thresholds.
