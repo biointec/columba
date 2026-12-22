@@ -303,7 +303,7 @@ class SearchStrategy {
     }
 
     /**
-     * Static helper function for matchApproxBestPlusX. Combines the forward and
+     * Helper function for matchApproxBestPlusX. Combines the forward and
      * reverse complemented matches, removes duplicates and only keeps matches
      * that have a distance score of at most max.
      * @param ovFW the forward occurrences
@@ -312,7 +312,7 @@ class SearchStrategy {
      * @param max the maximal allowed distance score
      * @returns a vector with all unique occurrences, sorted on distance score
      */
-    static std::vector<TextOcc> combineOccVectors(OccVector& ovFW,
+    std::vector<TextOcc> combineOccVectors(OccVector& ovFW,
                                                   OccVector& ovRC,
                                                   length_t best, length_t max);
     // ----------------------------------------------------------------------------
@@ -492,6 +492,10 @@ class SearchStrategy {
         Occurrences occurrences;
         // set the index in the correct mode
         index.setIndexInMode(strand, pairStatus);
+#ifndef RUN_LENGTH_COMPRESSION
+        if (distanceMetric == EDIT)
+            return index.intervalMatches(read, maxED, minD, counters);
+#endif
         if (maxED == 0) {
             std::vector<TextOcc> exactMatches;
             index.exactMatchesOutput(read, counters, exactMatches);
@@ -1697,6 +1701,14 @@ class SearchStrategy {
      * Retrieve the distance metric in string format
      */
     std::string getDistanceMetric() const;
+
+    bool usesIntervals() const {
+#ifdef RUN_LENGTH_COMPRESSION
+        return false;
+#else
+        return distanceMetric == EDIT;
+#endif
+    }
 
     /**
      * Retrieve the mapping in string format

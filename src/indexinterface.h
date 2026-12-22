@@ -630,6 +630,12 @@ class IndexInterface {
     // ROUTINES FOR EXACT MATCHING
     // ----------------------------------------------------------------------------
 
+#ifndef RUN_LENGTH_COMPRESSION
+    // Return distinct valid spans with minimum cost in [minD, k].
+    std::vector<TextOcc> intervalMatches(const std::string& read, int k, int minD,
+                                         Counters& counters) const;
+#endif
+
     /**
      * Calculates the exact matches to the string in the index. Creates
      * corresponding text-occurrences and adds them to the output vector.

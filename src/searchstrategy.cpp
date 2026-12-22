@@ -22,8 +22,79 @@
 #include "logger.h"    // for Logger, logger
 #include "substring.h" // for Substring
 
+#include <cstdlib>
 #include <sstream> // for char_traits, basic_istream, ifstream, strings...
 using namespace std;
+
+#ifndef RUN_LENGTH_COMPRESSION
+namespace {
+length_t separation(const TextOcc& a, const TextOcc& b) {
+    if (a.getAssignedSequenceID() != b.getAssignedSequenceID() ||
+        a.getPairStatus() != b.getPairStatus() ||
+        a.getStrand() != b.getStrand())
+        return 2 * MAX_K_EDIT + 1;
+    return abs_diff<length_t>(a.getBegin(), b.getBegin()) +
+           abs_diff<length_t>(a.getEnd(), b.getEnd());
+}
+length_t separation(const PairedTextOccs& a, const PairedTextOccs& b) {
+    return separation(a.getUpStream(), b.getUpStream()) +
+           separation(a.getDownStream(), b.getDownStream());
+}
+length_t anchor(const TextOcc& a) { return a.getIndexBegin(); }
+length_t anchor(const PairedTextOccs& a) { return anchor(a.getUpStream()); }
+
+// Compress only after applying all eligibility constraints. Stable compaction
+// preserves ranking. For equal scores there is nothing to remove.
+template <class Hit> void compact(vector<Hit>& hits) {
+    static const bool full = std::getenv("COLUMBA_FULL_INTERVALS") != nullptr;
+    if (full || hits.size() < 2)
+        return;
+    auto bounds = std::minmax_element(
+        hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+            return a.getDistance() < b.getDistance();
+        });
+    const auto minimum = bounds.first->getDistance();
+    if (minimum == bounds.second->getDistance())
+        return;
+    vector<size_t> order(hits.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return anchor(hits[a]) < anchor(hits[b]);
+    });
+    vector<char> drop(hits.size(), false);
+    for (auto i : order) {
+        const auto d = hits[i].getDistance();
+        if (d == minimum)
+            continue;
+        const auto p = anchor(hits[i]);
+        const length_t radius = d - minimum;
+        auto it = std::lower_bound(
+            order.begin(), order.end(), p - std::min(p, radius),
+            [&](size_t j, length_t pos) { return anchor(hits[j]) < pos; });
+        for (; it != order.end(); ++it) {
+            const auto& other = hits[*it];
+            if (anchor(other) > p && anchor(other) - p > radius)
+                break;
+            if (other.getDistance() < d &&
+                separation(hits[i], other) == d - other.getDistance()) {
+                drop[i] = true;
+                break;
+            }
+        }
+    }
+    size_t dst = 0;
+    for (size_t i = 0; i < hits.size(); ++i) {
+        if (drop[i])
+            continue;
+        if (i != dst)
+            hits[dst] = std::move(hits[i]);
+        ++dst;
+    }
+    hits.erase(hits.begin() + dst, hits.end());
+}
+} // namespace
+#endif
 
 // ============================================================================
 // CLASS SEARCH STRATEGY
@@ -495,6 +566,23 @@ void SearchStrategy::matchApproxAllMap(ReadBundle& bundle, length_t maxED,
                                        Counters& counters,
                                        vector<TextOcc>& result) {
 
+#ifndef RUN_LENGTH_COMPRESSION
+    if (distanceMetric == EDIT) {
+        index.resetFullReadMatrices();
+        for (auto strand : {FORWARD_STRAND, REVERSE_C_STRAND}) {
+            const auto& read = bundle.getSequence(strand);
+            auto hits = mapRead(read, maxED, counters, FIRST_IN_PAIR, strand);
+            for (auto& h : hits) {
+                if (generateSAMLines)
+                    index.generateCIGAR(h, counters, read);
+                result.push_back(std::move(h));
+            }
+        }
+        if (generateSAMLines)
+            generateOutputSingleEnd(result, bundle, counters, maxED);
+        return;
+    }
+#endif
     if (maxED == 0) {
 
         index.setIndexInMode(FORWARD_STRAND, FIRST_IN_PAIR);
@@ -572,14 +660,20 @@ vector<TextOcc> SearchStrategy::combineOccVectors(OccVector& ovFW,
     assert(ovRC.size() == ovFW.size());
     assert(max < ovFW.size());
 
-    auto compare = [](const TextOcc& a, const TextOcc& b) {
-        return a.getAssignedSequenceID() < b.getAssignedSequenceID() ||
-               (a.getAssignedSequenceID() == b.getAssignedSequenceID() &&
-                a.getRange().getBegin() < b.getRange().getBegin());
+    // Strands and scores already have separate buckets. The interval
+    // search distinguishes two spans even if they start at the same base.
+    const bool intervals = usesIntervals();
+    auto compare = [intervals](const TextOcc& a, const TextOcc& b) {
+        if (a.getAssignedSequenceID() != b.getAssignedSequenceID())
+            return a.getAssignedSequenceID() < b.getAssignedSequenceID();
+        if (a.getBegin() != b.getBegin())
+            return a.getBegin() < b.getBegin();
+        return intervals && a.getEnd() < b.getEnd();
     };
-    auto equal = [](const TextOcc& a, const TextOcc& b) {
+    auto equal = [intervals](const TextOcc& a, const TextOcc& b) {
         return a.getAssignedSequenceID() == b.getAssignedSequenceID() &&
-               a.getRange().getBegin() == b.getRange().getBegin();
+               a.getBegin() == b.getBegin() &&
+               (!intervals || a.getEnd() == b.getEnd());
     };
 
     std::vector<TextOcc> matches;
@@ -616,6 +710,10 @@ vector<TextOcc> SearchStrategy::combineOccVectors(OccVector& ovFW,
                        make_move_iterator(ovRC[i].second.end()));
     }
 
+#ifndef RUN_LENGTH_COMPRESSION
+    if (intervals)
+        compact(matches);
+#endif
     return matches;
 }
 
@@ -1253,9 +1351,8 @@ void SearchStrategy::pairOccurrences(vector<TextOcc>& upstreamOccs,
 
                 pairs.push_back({upStreamOcc, *it});
 
-            } else if (fragSize > maxFragSize) {
-                // since the matches are sorted, we can stop the
-                // loop
+            } else if (it->getIndexBegin() - upstreamPos >= maxFragSize) {
+                // Starts are sorted, but ends need not be monotone.
                 break;
             }
         }
@@ -1661,7 +1758,9 @@ void SearchStrategy::pairOccurrencesForBestMapping(
     // sort the downstream occurrences on their begin postion of the range
     sort(downStreamOccs.begin(), downStreamOccs.end(),
          [](const TextOcc& a, const TextOcc& b) {
-             return a.getIndexBegin() < b.getIndexBegin();
+             return a.getIndexBegin() < b.getIndexBegin() ||
+                    (a.getIndexBegin() == b.getIndexBegin() &&
+                     a.getIndexEnd() < b.getIndexEnd());
          });
 
     // loop over all matches of the upstream read
@@ -1716,9 +1815,8 @@ void SearchStrategy::pairOccurrencesForBestMapping(
 
                 pairs.push_back({upStreamOcc, *it});
 
-            } else if (fragSize > maxFragSize) {
-                // since the matches are sorted, we can stop the
-                // loop
+            } else if (it->getIndexBegin() - upstreamPos >= maxFragSize) {
+                // Starts are sorted, but ends need not be monotone.
                 break;
             }
         }
@@ -1758,6 +1856,10 @@ void SearchStrategy::generateOutputSingleEnd(vector<TextOcc>& occs,
 
     // keep only the occurrences that have an assigned sequence
     occs = std::move(assignedOccs);
+#ifndef RUN_LENGTH_COMPRESSION
+    if (distanceMetric == EDIT)
+        compact(occs);
+#endif
 
     if (occs.empty()) {
         if (unmappedSAM) {
@@ -1815,6 +1917,12 @@ void SearchStrategy::generateSAMPairedEnd(vector<PairedTextOccs>& pairedMatches,
         return;
     }
 
+#ifndef RUN_LENGTH_COMPRESSION
+    if (distanceMetric == EDIT &&
+        pairedMatches.front().getUpStream().isValid() &&
+        pairedMatches.front().getDownStream().isValid())
+        compact(pairedMatches);
+#endif
 // sort the paired matches on their
 // cumulative distance score
 // This gets expensive if the number of pairs is large/ We can solve

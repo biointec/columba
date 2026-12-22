@@ -39,6 +39,7 @@
 #include <exception>  // for exception
 #include <functional> // for ref, mem_fn, _Mem_fn
 #include <iterator>   // for move_iterator, make_move_iterator
+#include <limits>
 #include <memory>     // for allocator, allocator_traits<>::value_type
 #include <mutex>      // for mutex, lock_guard, unique_lock
 #include <numeric>    // for accumulate
@@ -244,18 +245,25 @@ bool hasUnambiguousMatchInFirstFile(
         return false;
     }
 
-    // check if only one match is found for which
-    // strategy->isInFirstFile(match) is true
+    // Only the best stratum determines uniqueness. Longer or shorter
+    // suboptimal spans of one hit do not make a read ambiguous.
+    length_t best = std::numeric_limits<length_t>::max();
+    const bool intervals = strategy->usesIntervals();
     length_t count = 0;
     size_t indexOfFirstMatch = 0;
     for (size_t i = 0; i < matches.size(); ++i) {
         const auto& match = matches[i];
-        if (strategy->isInFirstFile(match)) {
-            if (++count == 2) {
+        if (!strategy->isInFirstFile(match))
+            continue;
+        const length_t score = intervals ? match.getDistance() : 0;
+        if (score < best) {
+            best = score;
+            count = 1;
+            indexOfFirstMatch = i;
+        } else if (score == best) {
+            if (!intervals)
                 return false;
-            } else {
-                indexOfFirstMatch = i;
-            }
+            ++count;
         }
     }
     // swap the element at index indexOfFirstMatch with the first element
@@ -926,6 +934,9 @@ void logAlignmentParameters(const Parameters& params,
     ss << "\tPartitioning strategy: " << strategy->getPartitioningStrategy()
        << "\n";
     ss << "\tDistance metric: " << strategy->getDistanceMetric() << "\n";
+    if (strategy->usesIntervals())
+        ss << "\tExperimental interval search (overrides search scheme, "
+              "partitioning and switch point)\n";
     ss << "\tNumber of threads: " << params.nThreads << "\n";
     ss << "\tSequencing mode: "
        << ((params.sMode == SINGLE_END) ? "Single-end" : "Paired-end") << "\n";
