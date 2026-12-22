@@ -27,7 +27,6 @@
 #include "../indexinterface.h"    // for IndexInterface
 #include "../reads.h"             // for ReadBundle
 #include "bwtrepr.h"              // for BWTRepresentation
-#include "encodedtext.h"          // for EncodedText
 #include "suffixArray.h"          // for SparseSuffixArray
 #include <algorithm>              // for max
 #include <assert.h>               // for assert
@@ -49,7 +48,6 @@ class FMIndex : public IndexInterface {
     int logSparseFactorSA = 5; // the log of the sparse factor
 
     // bidirectional fm index data structures
-    EncodedText<ALPHABET> bwt;  // the bwt string of the reference genome
     SparseSuffixArray sparseSA; // the suffix array of the reference genome
     BWTRepresentation<ALPHABET>
         forwardRepresentation; // the baseFile occurrences table
@@ -397,7 +395,7 @@ class FMIndex : public IndexInterface {
      * this is a power of two. [default = 1]
      * @param verbose If true, the steps will be written to cout. [default =
      * true]
-     * @param wordSize The size of the mers to be stored in the hashtable. Used
+     * @param wordSize The size of the mers to be stored in the seed table. Used
      * for quick look-ups of exact seeds. [default = 10]
      */
     FMIndex(const std::string& baseFile, length_t inTextSwitch, bool noCIGAR,
@@ -409,7 +407,7 @@ class FMIndex : public IndexInterface {
         // read in files
         fromFiles(baseFile, verbose);
 
-        // populate sparse hash table
+        // populate the seed table
         populateTable(verbose);
 
         // set the index in FORWARD_STRAND mode

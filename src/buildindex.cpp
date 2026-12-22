@@ -1971,6 +1971,8 @@ void createIndex(string& T, const BuildParameters& params,
         createSuffixArrayAndBWTAndWriteSparseSA(T, SA, BWT, params);
         SA.clear();
         vector<length_t>().swap(SA);
+        // Keep the packed .bwt so older Vanilla mappers can read this index.
+        // Current mappers recover symbols from .brt and check the .bwt layout.
         writeBWT(sigma, baseFN, BWT);
 
         // create succinct BWT bitvector table

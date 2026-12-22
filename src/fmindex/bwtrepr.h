@@ -72,6 +72,21 @@ class BWTRepresentation { // e.g. S = 5 for DNA (A,C,G,T + $)
         bv.index();
     }
 
+    // Each column is cumulative. For DNA, A, C, G and T are represented
+    // by 1111, 0111, 0011 and 0001. The final bit is implicit except at $.
+    size_t symbol(size_t k) const {
+        if (k == dollarPos) {
+            return 0;
+        }
+        // LF will need the rank counters as soon as the symbol is known.
+        bv.prefetchCounts(k);
+        size_t c = S - 1;
+        for (size_t i = 0; i < S - 2; ++i) {
+            c -= bv(i, k);
+        }
+        return c;
+    }
+
     /**
      * Get occurrence count of character c in the range BWT[0...k[
      * @param cIdx Character index

@@ -19,6 +19,7 @@
  ******************************************************************************/
 
 #include "fmindex.h"
+#include "encodedtext.h"
 #include "../alphabet.h"
 #include "../bitparallelmatrix.h"
 #include "../definitions.h"
@@ -46,7 +47,7 @@ thread_local vector<uint32_t> FMIndex::zerosBuffer(0, 2 * MAX_K + 1);
 // ----------------------------------------------------------------------------
 length_t FMIndex::findLF(length_t k) const {
 
-    const auto& pos = bwt[k];
+    const auto pos = forwardRepresentation.symbol(k);
     return counts[pos] + getNumberOfOcc(pos, k);
 }
 
@@ -98,19 +99,12 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
         throw runtime_error("Invalid reference text in " + textFile);
     inFile.close();
 
-    // read FMIndex specific files
-    stringstream ss;
-    if (verbose) {
-
-        // read the BWT
-        ss << "Reading " << baseFile << ".bwt"
-           << "...";
-        logger.logInfo(ss);
-    }
-
-    if (!bwt.read(baseFile + ".bwt", textLength)) {
+    if (!EncodedText<ALPHABET>::hasExpectedLayout(baseFile + ".bwt", textLength)) {
         throw runtime_error("Cannot read index file: " + baseFile + ".bwt");
     }
+
+    // read FMIndex specific files
+    stringstream ss;
     if (verbose) {
 
         // read the baseFile occurrence table
@@ -276,6 +270,15 @@ void FMIndex::inTextVerification(const vector<length_t>& startPos,
                                  bool fixedStartPos) const {
 
     assert(pattern.getDirection() == FORWARD);
+
+#if defined(__GNUC__) || defined(__clang__)
+    // Overlap random reference reads with verification matrix setup.
+    for (auto start : startPos) {
+        if (start < textLength) {
+            __builtin_prefetch(text.data() + start);
+        }
+    }
+#endif
 
     // find the number of required zeros
     length_t nZeros = (fixedStartPos) ? 1 : 2 * maxED + 1;
@@ -445,8 +448,8 @@ SARangePair FMIndex::getRangeOfSingleChar(char c) const {
         return SARangePair(SARange(counts[i], counts[i + 1]),
                            SARange(counts[i], counts[i + 1]));
     }
-    return SARangePair(SARange(counts[i], bwt.size()),
-                       SARange(counts[i], bwt.size()));
+    return SARangePair(SARange(counts[i], textLength),
+                       SARange(counts[i], textLength));
 }
 
 // ----------------------------------------------------------------------------

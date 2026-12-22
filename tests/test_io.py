@@ -77,6 +77,58 @@ class MapperIO(unittest.TestCase):
     def test_truncated_names(self):
         self.check_truncated_index(".sna")
 
+    def test_exact_seed(self):
+        reads = [self.sequence[:n] for n in (9, 10, 11, 50)]
+        reads.append(reads[-1][:-1] + "N")
+        (self.work / "exact.fa").write_text(
+            "".join(f">r{i}\n{seq}\n" for i, seq in enumerate(reads)))
+        run = self.map_reads("-f", "exact.fa", "-I", "100", "-K", "10",
+                             "-o", "exact.sam")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = [r.split("\t") for r in (self.work / "exact.sam").read_text()
+                .splitlines() if not r.startswith("@")]
+        self.assertEqual({(r[0], r[2], r[3]) for r in rows},
+                         {(f"r{i}", "ref", "1") for i in range(4)} |
+                         {("r4", "*", "0")})
+
+    def test_seed_table_ranges(self):
+        # With 800 reference characters, 4-mers use direct indexing and
+        # 5-mers and 15-mers use sparse storage. Compare both with -K 0.
+        reads = [self.sequence[i:i + 100] for i in (0, 174, 700)]
+        reads += [reads[1][:53] + "N" + reads[1][54:],
+                  reads[2][:-1] + "N", "A" * 100, "T" * 100]
+        (self.work / "seeds.fa").write_text(
+            "".join(f">r{i}\n{seq}\n" for i, seq in enumerate(reads)))
+
+        def records(k, options):
+            run = self.map_reads("-f", "seeds.fa", "-K", str(k),
+                                 "-o", "seeds.sam", *options)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            lines = (self.work / "seeds.sam").read_text().splitlines()
+            return sorted(line for line in lines if not line.startswith("@"))
+
+        for options in [("-I", "100"), ("-I", "98"),
+                        ("-a", "all", "-e", "2", "-p", "uniform")]:
+            expected = records(0, options)
+            self.assertTrue(expected)
+            for k in (4, 5, 15):
+                with self.subTest(options=options, k=k):
+                    self.assertEqual(records(k, options), expected)
+
+    def test_edit_matrix_widths(self):
+        # The same alignment crosses the 64/128-bit verification threshold.
+        read = list(self.sequence[120:271])
+        for i in range(7, 150, 12):
+            read[i] = "C" if read[i] == "A" else "A"
+        (self.work / "long.fa").write_text(">one\n" + "".join(read) + "\n")
+        for options in [("-a", "all", "-e", "12"), ("-a", "all", "-e", "13"),
+                        ("-I", "92")]:
+            run = self.map_reads("-f", "long.fa", *options, "-o", "long.sam")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            sam = (self.work / "long.sam").read_text()
+            self.assertIn("\none\t0\tref\t121\t", sam)
+            self.assertIn("\tNM:i:12\t", sam)
+
     def check_naive_suffix(self, metric, read):
         (self.work / "suffix.fa").write_text(f">one\n{read}\n")
         for threshold in ("0", "4"):
@@ -318,7 +370,8 @@ class MapperIO(unittest.TestCase):
             self.assertEqual(sum(not line.startswith("@") for line in rows), 3000)
 
     def test_ordered_pairs_after_inference(self):
-        names = [f"r{i}" for i in range(6000)]
+        # An uneven final block must keep mates together across chunks.
+        names = [f"r{i}" for i in range(6001)]
         for mate, offset in enumerate((0, 100)):
             with (self.work / f"mate{mate}.fa").open("w") as reads:
                 for i, name in enumerate(names):

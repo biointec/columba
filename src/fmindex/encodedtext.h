@@ -39,11 +39,14 @@ template <size_t S> // S is the size of the alphabet (including '$')
 class EncodedText {
 
   private:
-    // the number of bits per character
-#if !defined(__clang__)
-    static // clang complains about static const based on S
-#endif
-        const uint64_t B = ceil(log2(S));
+    static constexpr uint64_t bitWidth(size_t value) {
+        return value == 0 ? 0 : 1 + bitWidth(value >> 1);
+    }
+    static constexpr uint64_t B = bitWidth(S - 1);
+
+    static size_t wordCount(size_t length) {
+        return (length * B) / 64 + 1;
+    }
 
     // the encoded text, where each symbol takes up B bits
     std::vector<uint64_t> encodedText;
@@ -72,47 +75,17 @@ class EncodedText {
 
   public:
     /**
-     * Default constructor
-     */
-    EncodedText() {
-    }
-
-    /**
      * Constructor: encodes the text given the alphabet
      * @param sigma the alphabet to use
      * @param text the text to encode
      */
     EncodedText(const Alphabet<S>& sigma, const std::string& text)
         : tSize(text.size()) {
-        encodedText.resize(((text.size() * B) / 64) + 1);
+        encodedText.resize(wordCount(text.size()));
 
         for (uint64_t i = 0; i < text.size(); i++) {
             encodeLetter(sigma.c2i(text[i]), i);
         }
-    }
-
-    /**
-     * Constructor for a text filled with first character of alphabet (= symbol
-     * with only 0 bits)
-     * @param size the size of the text
-     */
-    EncodedText(const uint64_t size) : tSize(size) {
-        encodedText.resize(((size * B) / 64) + 1);
-    }
-
-    // ----------------------------------------------------------------------------
-    // DECODING: convert symbol index to character
-    // ----------------------------------------------------------------------------
-
-    /**
-     * Gets the letter at index in the text
-     * @param sigma the alphabet
-     * @param index the index in the text
-     * @returns a char which contains the character at index index in the
-     * original text according to the passed alphabet
-     */
-    char decodeLetter(const Alphabet<S>& sigma, const uint64_t index) const {
-        return sigma.i2c(getEncodedLetter(index));
     }
 
     /**
@@ -125,42 +98,10 @@ class EncodedText {
         text.resize(tSize);
 
         for (uint64_t i = 0; i < tSize; i++) {
-            text[i] = decodeLetter(sigma, i);
+            text[i] = sigma.i2c((*this)[i]);
         }
 
         return text;
-    }
-
-    std::string getDecodedSubstring(const Alphabet<S>& sigma, size_t start,
-                                    size_t length) const {
-        // Ensure that the start and length are within the bounds of the text
-        assert(start < tSize);
-        assert(start + length <= tSize);
-
-        // Create a string of the appropriate size
-        std::string substring(length, '\0');
-
-        // Use a pointer to directly access the string's data and avoid boundary
-        // checks
-        char* data = &substring[0];
-
-        // Use a single loop to decode the substring
-        for (size_t i = 0; i < length; ++i) {
-            data[i] = decodeLetter(sigma, start + i);
-        }
-
-        return substring;
-    }
-
-    // ----------------------------------------------------------------------------
-    // ACCESS OPERATIONS
-    // ----------------------------------------------------------------------------
-
-    /**
-     * @returns the size (in characters) of the original text
-     */
-    size_t size() const {
-        return tSize;
     }
 
     /**
@@ -177,20 +118,6 @@ class EncodedText {
             bits |= encodedText[w + 1] >> (64 - b);
         }
         return bits >> (64 - B);
-    }
-
-    void set(const uint64_t index, const uint64_t charIndex) {
-        encodeLetter(charIndex, index);
-    }
-
-    /**
-     * Gets the characterIndex (according to the used
-     * alphabet) of the character that was present at index index in the
-     * original text
-     * @param index the index to find the character of in the original text
-     */
-    uint64_t getEncodedLetter(const uint64_t index) const {
-        return operator[](index);
     }
 
     // ----------------------------------------------------------------------------
@@ -214,31 +141,20 @@ class EncodedText {
         closeIndexFile(ofs, filename);
     }
 
-    /**
-     * Load encoded text from disk
-     * @param filename File name
-     */
-    bool read(const std::string& filename, size_t expectedLength) {
-        std::ifstream ifs(filename, std::ios::binary);
-        size_t vectorSize;
-        if (!ifs.read((char*)&tSize, sizeof(tSize)) || tSize != expectedLength ||
-            !ifs.read((char*)&vectorSize, sizeof(vectorSize)) ||
-            vectorSize != (tSize * B) / 64 + 1)
+    // The mapper derives LF symbols from the rank data. Check both header
+    // fields and the exact size of the legacy file without loading its payload.
+    static bool hasExpectedLayout(const std::string& filename, size_t length) {
+        std::ifstream in(filename, std::ios::binary);
+        size_t symbols, words;
+        if (!in.read(reinterpret_cast<char*>(&symbols), sizeof(symbols)) ||
+            symbols != length ||
+            !in.read(reinterpret_cast<char*>(&words), sizeof(words)) ||
+            words != wordCount(length)) {
             return false;
-
-        encodedText.resize(vectorSize);
-        ifs.read((char*)encodedText.data(), vectorSize * sizeof(uint64_t));
-        return completeIndexFile(ifs);
-    }
-
-    void clear() {
-        encodedText.clear();
-        tSize = 0;
-    }
-
-    void resize(const size_t size) {
-        tSize = size;
-        encodedText.resize(((size * B) / 64) + 1);
+        }
+        const std::streamoff bytes =
+            2 * sizeof(size_t) + words * sizeof(uint64_t);
+        return in.seekg(0, std::ios::end) && in.tellg() == bytes;
     }
 };
 

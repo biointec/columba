@@ -163,7 +163,7 @@ void SearchStrategy::calculateExactMatchRanges(
     length_t wordSize = index.getWordSize();
 
     // Match exact ranges for each part bidirectionally except the last
-    for (length_t i = 0; i < parts.size() - 0; ++i) {
+    for (length_t i = 0; i + 1 < parts.size(); ++i) {
         auto& current = parts[i];
         auto size = current.size();
         auto start = current.begin() + ((size >= wordSize) ? wordSize : 0);

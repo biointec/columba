@@ -3620,11 +3620,19 @@ class ColumbaSearchStrategy : public MinUSearchStrategy {
 class DynamicColumbaStrategy : public MultipleSchemesStrategy {
 
   private:
-    const static std::vector<Search> getMidSearch2() {
-        return {Search::makeSearch({2, 1, 0}, {0, 1, 1}, {0, 2, 2}, 0),
-                Search::makeSearch({1, 2, 0}, {0, 0, 0}, {0, 1, 2}, 1),
-                Search::makeSearch({0, 1, 2}, {0, 0, 2}, {0, 1, 2}, 2)};
+    const std::vector<uint64_t> getWeights(const int& numParts,
+                                           const int& maxScore) const override {
+        // For the largest all-best searches, extending interior seeds
+        // first reduces the number of candidates sent to verification.
+        if (maxScore >= 11 && getMappingMode() == BEST && x == 0 &&
+            distanceMetric == EDIT && index.getSwitchPoint() != 0) {
+            std::vector<uint64_t> weights(numParts, 2);
+            weights.front() = weights.back() = 1;
+            return weights;
+        }
+        return SearchStrategy::getWeights(numParts, maxScore);
     }
+
     // keep the middle search schemes for even k
 
     const static std::vector<Search> getMidSearch4() {
@@ -3680,7 +3688,6 @@ class DynamicColumbaStrategy : public MultipleSchemesStrategy {
         ColumbaSearchStrategy columbaStrategy(index, p, metric, mode, sMode);
         auto instance = new DynamicColumbaStrategy(&columbaStrategy);
 
-        instance->addScheme(SearchScheme(getMidSearch2(), 2));
         instance->addScheme(SearchScheme(getMidSearch4(), 4));
         SearchScheme scheme6 = SearchScheme(getMidSearch6(), 6);
         instance->addScheme(scheme6);

@@ -297,6 +297,13 @@ class BitvecIntl {
     }
 
   public:
+    // Each 512-position block stores two rank counters per symbol.
+    void prefetchCounts(uint64_t p) const {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(counts + (p / 512) * 2 * S);
+#endif
+    }
+
     /**
      * Get a bit at position p for character c
      * @param c Character index [0,1,...,S[

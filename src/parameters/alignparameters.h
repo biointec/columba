@@ -66,7 +66,7 @@ struct Parameters : public ParametersInterface {
     // Numerical parameters
     length_t maxDistance = 0; // the maximum allowed distance (for ALL mode)
     length_t nThreads = 1;    // the number of threads to be used
-    length_t kmerSize = 10;   // The size of k-mers in the hash table (used as
+    length_t kmerSize = 10;   // The size of k-mers in the seed table (used as
                               // seeds during partitioning)
     length_t minIdentity =
         95; // The minimum identity for alignments in BEST mode

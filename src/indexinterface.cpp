@@ -33,7 +33,6 @@
 #include <iterator>                 // for distance
 #include <limits>                   // for numeric_limits
 #include <memory>                   // for allocator_traits<>::value_type
-#include <parallel_hashmap/phmap.h> // phmap::parallel_flat_hash_map
 #include <stdexcept>                // for runtime_error
 #include <type_traits>              // for __strip_reference_wrapper<>::__type
 
@@ -341,25 +340,34 @@ bool IndexInterface::readArray(const string& filename,
 }
 
 void IndexInterface::populateTable(bool verbose) {
+    const size_t wordSize = seedTable.getWordSize();
+
     if (wordSize == 0) {
-        // table only needs to store full range for empty string
-        Kmer::setWordSize(0);
-        Kmer kmer("");
-        table.insert(make_pair(kmer, getCompleteRange()));
+        // the only "seed" is the empty string: its range is the whole index
+        seedTable.insert(0, getCompleteRange());
         return;
     }
+
     if (verbose) {
         stringstream ss;
-        ss << "Populating FM-range table with " << wordSize << "-mers...";
+        ss << "Populating FM-range table with " << wordSize << "-mers (";
+        if (seedTable.isDense()) {
+            ss << "dense, " << seedTable.getNumSlots() << " slots";
+        } else {
+            ss << "sparse";
+        }
+        ss << ")...";
         logger.logInfo(ss);
     }
 
-    Kmer::setWordSize(wordSize);
+    // the table must have bidirectional ranges: build it in forward direction,
+    // so that the first character of a k-mer is the first one that is added
+    setDirection(FORWARD, false);
 
-    table.reserve(1 << (2 * wordSize)); // 2 << wordSize is 4^wordSize (DNA)
-    setDirection(FORWARD, false);       // table must have bidirectional ranges
-
-    string word;
+    // Depth-first traversal: the key of a node is the key of its parent (which
+    // is still stored in prefix, as all its children are visited before it
+    // is overwritten) extended with one symbol. This costs one step per node.
+    vector<uint32_t> prefix(wordSize + 1);
     vector<FMPosExt> stack;
     Counters counters;
 
@@ -368,18 +376,19 @@ void IndexInterface::populateTable(bool verbose) {
         auto curr = stack.back();
         stack.pop_back();
 
-        word.resize(curr.getRow());
-        word[curr.getRow() - 1] = curr.getCharacter();
+        const auto depth = curr.getRow();
+        const int symbol = sigma.c2i(curr.getCharacter());
+        const uint32_t key = SeedTable::extendKey(prefix[depth - 1], symbol);
+        prefix[depth] = key;
 
-        if (curr.getRow() == wordSize) { // max depth reached
-            Kmer k(word);
+        if (depth == wordSize) { // max depth reached
 #ifdef RUN_LENGTH_COMPRESSION
             updateRangeSARuns(curr.getRangesMutable());
 #endif
-            table.insert(make_pair(k, std::move(curr.getRanges())));
-
-        } else // add extra characters
+            seedTable.insert(key, curr.getRanges());
+        } else { // add extra characters
             extendFMPos(curr, stack, counters);
+        }
     }
 }
 
@@ -984,16 +993,13 @@ void verifyInTextExact(const std::string& s, const std::vector<length_t>& p,
     // equals the string
     length_t remaining = s.size() - charsMatched; // the remaining characters
                                                   // to be matched
-    const std::string prefix =
-        s.substr(0, remaining); // the prefix that still needs to be matched
-
     for (const auto& pos : p) {
         // we need to match the remaining characters BEFORE the position to
         // the prefix as we are matching backwards
         length_t posInText = pos - remaining;
 
         if (pos >= remaining &&
-            Substring(text, posInText, posInText + remaining).equals(prefix)) {
+            text.compare(posInText, remaining, s, 0, remaining) == 0) {
             tOcc.emplace_back(Range(posInText, posInText + s.size()), 0, CIGAR,
                               strand, pairStatus);
         }
@@ -1023,6 +1029,17 @@ void IndexInterface::exactMatchesOutput(const string& s, Counters& counters,
 
     length_t i = s.size();
 
+#ifndef RUN_LENGTH_COMPRESSION
+    // Reuse the suffix interval already computed by populateTable().
+    const length_t wordSize = getWordSize();
+    if (wordSize && i >= wordSize) {
+        i -= wordSize;
+        range = lookUpInKmerTable(Substring(&s, i, s.size())).getRangeSA();
+        if (range.empty()) {
+            return;
+        }
+    }
+#endif
     for (; i-- > 0;) {
         const auto& c = s[i];
         auto pos = sigma.c2i(c);

@@ -1186,9 +1186,13 @@ bool startWorkerThreads(Parameters& params, Reader& reader,
 
         std::vector<std::thread> workers(params.nThreads);
         length_t maxOrIdentity = params.getMaxOrIdentity();
-        const size_t targetChunk = 64;
-        writer.start(max<int>(5, (params.nThreads * 3) / 2), params.nThreads,
-                     reader);
+        // A slow chunk can stall all workers when output must stay in
+        // order. Buffer more completed chunks while the writer waits.
+        const bool ordered = params.reorder && params.nThreads > 1;
+        const size_t targetChunk = ordered ? 128 : 64;
+        const size_t capacity = ordered ? 8 * params.nThreads
+                                        : (3 * params.nThreads) / 2;
+        writer.start(max<size_t>(5, capacity), params.nThreads, reader);
         reader.startReaderThread(targetChunk, params.nThreads);
 
         if (params.sMode == SINGLE_END) {

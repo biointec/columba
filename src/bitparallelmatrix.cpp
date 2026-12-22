@@ -56,8 +56,7 @@ void BitParallelED<WordType>::setSequence(const Substring& X) {
 
     // encode the remaining blocks
     for (size_t b = 1; b < mv.size(); b++) {
-        // first blocksize bits of block b equal last blocksize bits of
-        // block b - 1
+        // Adjacent blocks overlap by WORD_SIZE - BLOCK_SIZE bits.
         for (size_t i = 0; i < N_MATCH_VECTORS; i++) {
             mv[b][i] = mv[b - 1][i] >> BLOCK_SIZE;
         }

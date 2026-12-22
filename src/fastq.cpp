@@ -298,6 +298,8 @@ void Reader::readerThread() {
         if (pairedEnd)
             file2.open(filename2);
 
+        // Keep the initial batch size as the unit for subsequent adjustments.
+        const size_t chunkUnit = targetChunkSize;
         // recheck the chunksize every 8 blocks to start
         size_t checkPoint = 8;
         size_t blockCounter = 0;
@@ -318,8 +320,6 @@ void Reader::readerThread() {
             inputBlocks.pop_back();
             inputLock.unlock();
 
-            block.setTargetChunkSize(targetChunkSize);
-
             // B) fill up the block (only this thread has access)
             // no mutexes are held by this thread at this point
             if (pairedEnd)
@@ -332,6 +332,11 @@ void Reader::readerThread() {
             // empty block: end-of-file reached
             if (block.empty())
                 break;
+
+            // Full blocks keep the adaptive chunk size. Spread a short final
+            // block across the workers too. getNextChunk keeps mates together.
+            block.setTargetChunkSize((block.size() + numberOfWorkerThreads - 1) /
+                                     numberOfWorkerThreads);
 
             // C) push the record block onto the worker queue
             unique_lock<mutex> workLock(workMutex);
@@ -359,13 +364,13 @@ void Reader::readerThread() {
                     if (averageProcessingTime.count() > 0 &&
                         (averageProcessingTime < lowEndProcessingTime ||
                          averageProcessingTime > highEndProcessingTime)) {
-                        int multFactor =
-                            (midProcessingTime / averageProcessingTime);
-                        targetChunkSize *= multFactor;
-                        targetChunkSize = (targetChunkSize / 64) * 64;
+                        // Scale before dividing so a slow batch can shrink
+                        // without collapsing to one read per worker.
+                        const size_t scaled = targetChunkSize *
+                                              midProcessingTime.count() /
+                                              averageProcessingTime.count();
                         targetChunkSize =
-                            max(targetChunkSize,
-                                (size_t)1); // Ensure it's at least 1
+                            max<size_t>(1, scaled / chunkUnit) * chunkUnit;
                         targetBlockSize =
                             targetChunkSize * numberOfWorkerThreads;
                         change = targetChunkSize != prevSize;
