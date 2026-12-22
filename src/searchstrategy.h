@@ -1455,10 +1455,9 @@ class SearchStrategy {
         length_t maxFragSize, length_t minFragSize, Counters& counters,
         ReadPair& readPair, length_t minIdentity,
         std::vector<TextOcc>& unpairedOcc, bool read2done) {
-        // x = 0, singleEnd = true
         return matchApproxPairedEndBestPlusX(
             readPair, minIdentity, maxFragSize, minFragSize, counters,
-            unpairedOcc, 0, matches1, matches2, true, read2done);
+            unpairedOcc, x, matches1, matches2, true, read2done);
     }
 
     /**

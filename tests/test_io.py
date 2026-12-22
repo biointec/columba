@@ -81,6 +81,58 @@ class MapperIO(unittest.TestCase):
                 self.assertIn(f"\none\t0\tref\t{start + 1}\t", sam)
                 self.assertIn("\tNM:i:1\t", sam)
 
+    def test_best_plus_x_includes_exact_and_respects_identity(self):
+        seq = self.sequence[:100]
+        near = seq[:45] + ("A" if seq[45] != "A" else "C") + seq[46:]
+        (self.work / "strata.fa").write_text(f">exact\n{seq}\n>near\n{near}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "strata", "-f", "strata.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        (self.work / "exact.fa").write_text(f">q\n{seq}\n")
+        for identity, expected in [(100, {"exact"}), (95, {"exact", "near"})]:
+            for metric in ("edit", "hamming"):
+                run = self.map_reads("-f", "exact.fa", "-m", metric, "-x", "1",
+                                     "-I", str(identity), "-o", "exact.sam", index="strata")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                rows = self.sam_rows("exact.sam")
+                self.assertEqual({row[2] for row in rows}, expected)
+                self.assertIn("NM:i:0", rows[0])
+
+    def sam_rows(self, name):
+        return [line.split("\t") for line in (self.work / name).read_text().splitlines()
+                if not line.startswith("@")]
+
+    def test_cached_intermediate_stratum(self):
+        # The first mate has distance 2, between the search bounds 1 and 3.
+        seq = list(self.sequence[160:260])
+        for i in (27, 76):
+            seq[i] = "A" if seq[i] != "A" else "C"
+        (self.work / "a.fa").write_text(">q\n" + "".join(seq) + "\n")
+        (self.work / "b.fa").write_text(">q\n" + "N" * 100 + "\n")
+        for flags in ([], ["-nI"]):
+            run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-o", "a.sam", *flags)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = self.sam_rows("a.sam")
+            self.assertEqual(rows[0][2:4], ["ref", "161"])
+            self.assertIn("NM:i:2", rows[0])
+
+    def test_paired_extra_strata(self):
+        fragment = self.sequence[:300]
+        near = list(fragment)
+        near[35] = "A" if near[35] != "A" else "C"
+        (self.work / "fragments.fa").write_text(
+            f">exact\n{fragment}\n>near\n{''.join(near)}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "frag", "-f", "fragments.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        mate = fragment[-100:].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "a.fa").write_text(f">q\n{fragment[:100]}\n")
+        (self.work / "b.fa").write_text(f">q\n{mate}\n")
+        for flags in ([], ["-nI"]):
+            for x, expected in [(0, ["exact"] * 2), (1, ["exact"] * 2 + ["near"] * 2)]:
+                run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-x", str(x),
+                                     "-o", "pair.sam", *flags, index="frag")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertCountEqual([row[2] for row in self.sam_rows("pair.sam")], expected)
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.
