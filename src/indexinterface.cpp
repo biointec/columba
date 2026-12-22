@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <assert.h>                 // for assert
 #include <cstdlib>
+#include <cstring>
 #include <cstdint>                  // for uint16_t
 #include <fmt/format.h>             // for fmt::to_string
 #include <fstream>                  // for operator<<, ifstream, basic_ostream
@@ -1593,6 +1594,35 @@ int flank(const char* pattern, int m, const char* text, int n, int k,
     return minimum;
 }
 
+// Bit i records whether the first i symbols of the neighboring block
+// match the text consumed so far with at most zero or one edit. Stop
+// at the first qualifying prefix. Descendants can only rediscover
+// positions of this exact seed, whose full flanks are verified later.
+template <class Add, class Push>
+void extendNeighbor(const SARangePair& range, int depth, uint64_t exact,
+                    uint64_t one, const uint64_t* eq, uint64_t done,
+                    const Add& add, const Push& push) {
+    if (range.width() == 1 || (one & done)) {
+        add(range, depth);
+        return;
+    }
+    for (int c = 1; c < ALPHABET; ++c) {
+        const auto match = (exact << 1) & eq[c];
+        // Match, skip a text symbol, substitute, or skip a read symbol.
+        const auto next = ((one << 1) & eq[c]) | exact | ((exact | match) << 1);
+        SARangePair child;
+        if (next && push(c, range, child))
+            extendNeighbor(child, depth + 1, match, next, eq, done, add, push);
+    }
+}
+
+// Hash four consecutive bytes. A collision can only retain extra work.
+inline unsigned quad(const char* x) {
+    uint32_t v;
+    std::memcpy(&v, x, 4);
+    return (((v >> 1) & 0x03030303u) * 0x01041040u) >> 24;
+}
+
 struct IntervalHit {
     length_t begin, end, score;
     bool operator<(const IntervalHit& b) const {
@@ -1684,6 +1714,8 @@ vector<TextOcc> IndexInterface::intervalMatches(const string& read, int k,
             if (seeds[j].range.width() < seeds[single].range.width())
                 single = j;
     }
+    uint32_t mask[256];
+    int chunks = 0;
     for (int block = 0; block <= k; ++block) {
         const auto& seed = seeds[block];
         if (seed.range.empty())
@@ -1698,8 +1730,9 @@ vector<TextOcc> IndexInterface::intervalMatches(const string& read, int k,
         if (balanced && !uniform && block != single &&
             seed.range.width() > 32) {
             const bool forward = neighbor < block;
-            const int len =
-                forward ? seeds[neighbor].end - b : a - seeds[neighbor].begin;
+            // The first 63 symbols suffice for a necessary test.
+            const int len = std::min(63, forward ? seeds[neighbor].end - b
+                                                 : a - seeds[neighbor].begin);
             auto current = getCompleteRange();
             for (int i = b - 1; i >= a; --i)
                 findRangesWithExtraCharBackward(sigma.c2i(read[i]), current,
@@ -1709,7 +1742,7 @@ vector<TextOcc> IndexInterface::intervalMatches(const string& read, int k,
                     positions.push_back(pos + (forward ? 0 : depth));
             };
             auto push = [&](int c, const SARangePair& from, SARangePair& to) {
-                if (c < 1)
+                if (c < 1 || !sigma.i2c(c))
                     return false;
                 return forward ? findRangesWithExtraCharForward(c, from, to)
                                : findRangesWithExtraCharBackward(c, from, to);
@@ -1717,41 +1750,44 @@ vector<TextOcc> IndexInterface::intervalMatches(const string& read, int k,
             auto symbol = [&](int i) {
                 return sigma.c2i(read[forward ? b + i : a - 1 - i]);
             };
-            // Once the allowed edit is used, continue exactly.
-            auto finish = [&](SARangePair range, int i, int depth) {
-                while (i < len && range.width() > 4) {
-                    if (!push(symbol(i++), range, range))
-                        return;
-                    ++depth;
-                }
-                add(range, depth);
-            };
-            for (int i = 0;; ++i) {
-                if (i == len || current.width() <= 4) {
-                    add(current, i);
-                    break;
-                }
-                finish(current, i + 1, i);
-                int correct = symbol(i);
-                for (int c = 1; c < ALPHABET && sigma.i2c(c); ++c) {
-                    SARangePair child;
-                    if (!push(c, current, child))
-                        continue;
-                    if (c != correct)
-                        finish(child, i + 1, i + 1);
-                    finish(child, i, i + 1);
-                }
-                if (!push(correct, current, current))
-                    break;
+            uint64_t eq[ALPHABET] = {};
+            for (int i = 0; i < len; ++i) {
+                int c = symbol(i);
+                if (c > 0)
+                    eq[c] |= uint64_t(2) << i;
             }
-            sort(positions.begin(), positions.end());
-            positions.erase(unique(positions.begin(), positions.end()),
-                            positions.end());
+            const uint64_t done = uint64_t(1) << len;
+            extendNeighbor(current, 0, 1, 3, eq, done, add, push);
         } else {
             positions = getBeginPositions(seed.range, 0);
         }
         counters.inc(Counters::TOTAL_REPORTED_POSITIONS, positions.size());
+        // Amortize the table only on common seeds. For each disjoint
+        // text 4-mer, record which hashes occur within k of its expected
+        // read offset. A useful table needs more than k chunks.
+        if (!uniform && !chunks && positions.size() >= 32 && m >= 6 * k + 4) {
+            chunks = std::min(32, (m - 2 * k) / 4);
+            std::fill(mask, mask + 256, 0);
+            for (int i = 0; i < chunks; ++i) {
+                for (int j = 0; j <= 2 * k; ++j)
+                    mask[quad(read.data() + 4 * i + j)] |= 1u << i;
+            }
+        }
         for (auto p : positions) {
+            // Relative to an exact seed, both endpoints can move by at
+            // most k. These inner chunks therefore occur in every valid
+            // interval. Each absent 4-mer requires an edit of its own.
+            if (chunks) {
+                const int64_t start = int64_t(p) - a + k;
+                if (start < 0 || start + 4 * chunks > int64_t(text.size()))
+                    continue;
+                auto t = text.data() + start;
+                int missing = 0;
+                for (int i = 0; i < chunks; ++i)
+                    missing += !(mask[quad(t + 4 * i)] & (1u << i));
+                if (missing > k)
+                    continue;
+            }
             length_t e = p + (b - a);
             auto limit = std::upper_bound(startPos.begin(), startPos.end(), p);
             if (limit == startPos.end() || *limit < e)
