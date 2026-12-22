@@ -403,7 +403,7 @@ class FMIndex : public IndexInterface {
     FMIndex(const std::string& baseFile, length_t inTextSwitch, bool noCIGAR,
             int sa_sparse = 1, bool verbose = true, length_t wordSize = 10)
         : IndexInterface(baseFile, verbose, noCIGAR, wordSize),
-          logSparseFactorSA(log2(sa_sparse)), sparseSA(baseFile, sa_sparse),
+          logSparseFactorSA(log2(sa_sparse)), sparseSA(baseFile, sa_sparse, textLength),
           inTextSwitchPoint(inTextSwitch) {
 
         // read in files

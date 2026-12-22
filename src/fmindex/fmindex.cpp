@@ -94,6 +94,8 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
         throw runtime_error("Incomplete reference text in " + textFile);
     }
 
+    if (text.back() != '$' || !completeIndexFile(inFile))
+        throw runtime_error("Invalid reference text in " + textFile);
     inFile.close();
 
     // read FMIndex specific files
@@ -106,8 +108,8 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
         logger.logInfo(ss);
     }
 
-    if (!bwt.read(baseFile + ".bwt")) {
-        throw runtime_error("Cannot open file: " + baseFile + ".bwt");
+    if (!bwt.read(baseFile + ".bwt", textLength)) {
+        throw runtime_error("Cannot read index file: " + baseFile + ".bwt");
     }
     if (verbose) {
 
@@ -117,8 +119,8 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
         logger.logInfo(ss);
     }
 
-    if (!forwardRepresentation.read(baseFile + ".brt"))
-        throw runtime_error("Cannot open file: " + baseFile + ".brt");
+    if (!forwardRepresentation.read(baseFile + ".brt", textLength))
+        throw runtime_error("Cannot read index file: " + baseFile + ".brt");
     if (verbose) {
 
         ss << "Reading " << baseFile << ".rev.brt"
@@ -127,8 +129,8 @@ void FMIndex::fromFiles(const string& baseFile, bool verbose) {
     }
 
     // read the reverse baseFile occurrence table
-    if (!reverseRepresentation.read(baseFile + ".rev.brt"))
-        throw runtime_error("Cannot open file: " + baseFile + ".rev.brt");
+    if (!reverseRepresentation.read(baseFile + ".rev.brt", textLength))
+        throw runtime_error("Cannot read index file: " + baseFile + ".rev.brt");
 
     readSequenceNamesAndPositions(baseFile, verbose);
 }

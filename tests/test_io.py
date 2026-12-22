@@ -34,7 +34,9 @@ class MapperIO(unittest.TestCase):
         original = path.read_bytes()
         (self.work / "query.fa").write_text(f">one\n{self.sequence[:50]}\n")
         try:
-            for data in (original[:1], original[:-1]):
+            # A missing newline alone is valid in the text metadata.
+            truncated = original.rsplit(b"\n", 2)[0] if suffix == ".meta" else original[:-1]
+            for data in (original[:1], truncated):
                 path.write_bytes(data)
                 run = self.map_reads("-f", "query.fa", "-o", "query.sam")
                 self.assertGreater(run.returncode, 0)
@@ -225,6 +227,31 @@ class MapperIO(unittest.TestCase):
                                  cwd=self.work, capture_output=True, timeout=10)
             self.assertGreater(run.returncode, 0)
             self.assertIn(b"emptyref.fa", run.stdout + run.stderr)
+
+    def test_incomplete_index_components(self):
+        for suffix in (".bwt", ".brt", ".rev.brt", ".sa.4", ".sa.bv.4",
+                       ".headerSN.bin", ".cct", ".pos", ".fsid", ".meta"):
+            with self.subTest(suffix=suffix):
+                self.check_truncated_index(suffix)
+
+    def test_inconsistent_index_metadata(self):
+        for suffix, offset in [(".bwt", 8), (".sa.bv.4", 0), (".brt", 8),
+                               (".pos", 0), (".headerSN.bin", 7)]:
+            with self.subTest(suffix=suffix):
+                path = self.work / ("ref" + suffix)
+                original = path.read_bytes()
+                changed = bytearray(original)
+                changed[offset] ^= 1
+                try:
+                    path.write_bytes(changed)
+                    prior = self.work / "prior.sam"
+                    prior.write_bytes(b"previous")
+                    run = self.map_reads("-f", "ref.fa", "-o", prior)
+                    self.assertGreater(run.returncode, 0)
+                    self.assertIn(path.name.encode(), run.stdout + run.stderr)
+                    self.assertEqual(prior.read_bytes(), b"previous")
+                finally:
+                    path.write_bytes(original)
 
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between

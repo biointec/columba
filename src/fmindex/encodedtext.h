@@ -218,22 +218,17 @@ class EncodedText {
      * Load encoded text from disk
      * @param filename File name
      */
-    bool read(const std::string& filename) {
+    bool read(const std::string& filename, size_t expectedLength) {
         std::ifstream ifs(filename, std::ios::binary);
-        if (!ifs)
+        size_t vectorSize;
+        if (!ifs.read((char*)&tSize, sizeof(tSize)) || tSize != expectedLength ||
+            !ifs.read((char*)&vectorSize, sizeof(vectorSize)) ||
+            vectorSize != (tSize * B) / 64 + 1)
             return false;
-        try {
-            ifs.read((char*)&tSize, sizeof(size_t));
-            size_t vectorSize;
-            ifs.read((char*)&vectorSize, sizeof(size_t));
-            encodedText.resize(vectorSize);
-            ifs.read((char*)&encodedText[0],
-                     encodedText.size() * sizeof(uint64_t));
-        } catch (...) {
-            throw std::runtime_error("Problem reading encoded file: " +
-                                     filename + "\nIs it correctly encoded?");
-        }
-        return true;
+
+        encodedText.resize(vectorSize);
+        ifs.read((char*)encodedText.data(), vectorSize * sizeof(uint64_t));
+        return completeIndexFile(ifs);
     }
 
     void clear() {

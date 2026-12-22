@@ -184,14 +184,16 @@ class Bitvec {
      * Read the bitvector from an open file stream in binary mode!
      * @param ifs Open input file stream
      */
-    void read(std::ifstream& ifs) {
-        ifs.read((char*)&N, sizeof(N));
+    bool read(std::ifstream& ifs, uint64_t expectedBits) {
+        if (!ifs.read((char*)&N, sizeof(N)) || N != expectedBits)
+            return false;
 
         bv.resize((N + 63) / 64);
         ifs.read((char*)bv.data(), bv.size() * sizeof(uint64_t));
 
         counts.resize((bv.size() + 7) / 4);
         ifs.read((char*)counts.data(), counts.size() * sizeof(uint64_t));
+        return ifs.good();
     }
 
     /**
@@ -385,12 +387,13 @@ class BitvecIntl {
      * Read the bitvector from an open file stream
      * @param ifs Open input file stream
      */
-    void read(std::ifstream& ifs) {
-        ifs.read((char*)&N, sizeof(N));
-        assert(N > 0);
+    bool read(std::ifstream& ifs, uint64_t expectedBits) {
+        if (!ifs.read((char*)&N, sizeof(N)) || N != expectedBits)
+            return false;
         allocateMem();
         ifs.read((char*)bv, bvSize * sizeof(uint64_t));
         ifs.read((char*)counts, countsSize * sizeof(uint64_t));
+        return ifs.good();
     }
 
     /**

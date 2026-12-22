@@ -13,4 +13,10 @@ inline void closeIndexFile(std::ofstream& stream, const std::string& path) {
         throw std::runtime_error("Failed to write index file " + path);
 }
 
+// EOF is expected only after every required byte was read successfully.
+inline bool completeIndexFile(std::ifstream& stream) {
+    return stream.good() && stream.peek() == std::ifstream::traits_type::eof() &&
+           stream.eof() && !stream.bad();
+}
+
 #endif

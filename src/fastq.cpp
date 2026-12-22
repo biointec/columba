@@ -470,12 +470,13 @@ void Reader::joinReaderThread() {
 // OUTPUT WRITER
 // ============================================================================
 
-OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
+OutputWriter::OutputWriter(const string& writeFile, string header,
                            const string& commandLineParameters,
                            const SequencingMode& sequencingMode, bool reorder)
     : writeFile(writeFile), destination(writeFile),
       fileType(getOutputFileType(writeFile)),
-      reorder(reorder), commandLineParameters(commandLineParameters),
+      reorder(reorder), header(std::move(header)),
+      commandLineParameters(commandLineParameters),
       sMode(sequencingMode), lastLogTime(chrono::high_resolution_clock::now()),
       startTime(chrono::high_resolution_clock::now()) {
 
@@ -484,12 +485,6 @@ OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                      "\"\nExpected one of the following extensions: "
                      ".sam, .sam.gz, .rhs or .rhs.gz\n";
         throw runtime_error(msg);
-    }
-
-    if (fileType == SAM || fileType == SAM_GZ) {
-        header.open(headerFile, ios::binary);
-        if (!header)
-            throw runtime_error("Unable to open the header file " + headerFile);
     }
 }
 
@@ -596,13 +591,7 @@ void OutputWriter::writerThread() {
         writeSeq.writeLine("@PG\tID:Columba" + getVersionString() +
                            "\tPN:Columba\tCL:" + commandLineParameters + "\n");
 
-        string line;
-        while (getline(header, line)) {
-            writeSeq.writeLine(line + "\n");
-        }
-        if (header.bad())
-            throw runtime_error("Failed to read SAM header");
-        header.close();
+        writeSeq.writeLine(header);
     } else {
         if (sMode == SINGLE_END) {
             writeSeq.writeLine("ReadID\tHits\n");

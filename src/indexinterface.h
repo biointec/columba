@@ -598,6 +598,9 @@ class IndexInterface {
         return seqNames;
     }
 
+    // Read the reference dictionary and verify it against .pos and .sna.
+    std::string readSamHeader() const;
+
     /**
      * Finds the sequence name to which the given text-occurrence belongs. Also
      * changes the range of the text-occurrence to be relative to this sequence.

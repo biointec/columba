@@ -125,15 +125,12 @@ class BWTRepresentation { // e.g. S = 5 for DNA (A,C,G,T + $)
      * Load table from disk
      * @param filename File name
      */
-    bool read(const std::string& filename) {
+    bool read(const std::string& filename, size_t expectedLength) {
         std::ifstream ifs(filename, std::ios::binary);
-        if (!ifs)
-            return false;
-
-        ifs.read((char*)&dollarPos, sizeof(dollarPos));
-        bv.read(ifs);
-
-        return true;
+        // The extra bit allows rank queries at the end of the BWT.
+        return ifs.read((char*)&dollarPos, sizeof(dollarPos)) &&
+               dollarPos < expectedLength && bv.read(ifs, expectedLength + 1) &&
+               completeIndexFile(ifs);
     }
 
     bool operator==(const BWTRepresentation& other) const {

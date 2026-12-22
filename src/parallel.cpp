@@ -1121,14 +1121,16 @@ std::unique_ptr<Reader> createReader(const Parameters& params) {
  * @brief Creates an OutputWriter object.
  *
  * @param params Parameters object containing necessary parameters.
+ * @param index The loaded reference index.
  * @return std::unique_ptr<OutputWriter> Pointer to the created OutputWriter
  * object, or nullptr on failure (error will be logged).
  */
-std::unique_ptr<OutputWriter> createOutputWriter(const Parameters& params) {
+std::unique_ptr<OutputWriter> createOutputWriter(const Parameters& params,
+                                                 const IndexInterface& index) {
     try {
         return std::make_unique<OutputWriter>(
-            params.outputFile, params.base + ".headerSN.bin", params.command,
-            params.sMode, params.reorder);
+            params.outputFile, params.outputIsSAM ? index.readSamHeader() : "",
+            params.command, params.sMode, params.reorder);
     } catch (const std::exception& e) {
         logger.logError("Problem with writing to the output file: " +
                         std::string(e.what()));
@@ -1325,7 +1327,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Validate the reads, index and search strategy before starting I/O.
-    std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params);
+    std::unique_ptr<OutputWriter> writerPtr = createOutputWriter(params, *indexPtr);
     if (!writerPtr) {
         return EXIT_FAILURE;
     }

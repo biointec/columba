@@ -622,7 +622,7 @@ class OutputWriter {
     size_t maxNumChunks; // the maximum no. of unprocessed chunks stored in the
                          // writer
     std::thread wThread; // thread to write to disk
-    std::ifstream header; // Reference sequence names for the SAM header
+    std::string header; // Reference sequence names for the SAM header
     std::string commandLineParameters; // The command line parameters with
                                        // which the program was started
     const SequencingMode sMode; // The sequencing mode (paired- or single-end)
@@ -671,14 +671,13 @@ class OutputWriter {
     /**
      * Constructor
      * @param writeFile the file to write to
-     * @param headerFile the file to get the info about the index for the
-     * header from
+     * @param header validated SAM sequence dictionary, empty for RHS
      * @param commandLineParameters the command line parameters with which the
      * program was started
      * @param sMode the sequencing mode (paired- or single-end)
      * @param reorder whether to keep original order
      */
-    OutputWriter(const std::string& writeFile, const std::string& headerFile,
+    OutputWriter(const std::string& writeFile, std::string header,
                  const std::string& commandLineParameters,
                  const SequencingMode& sMode, bool reorder);
 
