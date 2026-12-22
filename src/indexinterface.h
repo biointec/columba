@@ -25,15 +25,15 @@
 #include "definitions.h"       // for length_t, PairStatus, Strand
 #include "indexhelpers.h"      // for SARangePair, Range, TextOcc
 #include "reads.h"             // for ReadBundle
+#include "seedtable.h"         // for SeedTable
 #include "substring.h"         // for Substring
 
-#include <algorithm>                // for max
-#include <parallel_hashmap/phmap.h> // phmap::flat_hash_map
-#include <stddef.h>                 // for size_t
-#include <stdint.h>                 // for uint16_t
-#include <string>                   // for string, char_traits<>::pos_type
-#include <utility>                  // for pair
-#include <vector>                   // for vector
+#include <algorithm> // for max
+#include <stddef.h>  // for size_t
+#include <stdint.h>  // for uint16_t
+#include <string>    // for string, char_traits<>::pos_type
+#include <utility>   // for pair
+#include <vector>    // for vector
                                     // RUN_LENGTH_COMPRESSION
 
 class MemoryMappedTextFile;
@@ -82,10 +82,9 @@ class IndexInterface {
         pairStatus; // The status of the read that is currently being searched
                     // in the pair.
 
-    // Two bits per symbol, in forward text order. Only one table is populated.
-    const size_t wordSize;
-    std::vector<SARangePair> denseTable;
-    phmap::flat_hash_map<uint32_t, SARangePair> sparseTable;
+    // seed table: the ranges of all wordSize-mers in the text, for quick
+    // look-ups of exact seeds (filled by populateTable())
+    SeedTable seedTable;
 
     // assignment/SAM info
     std::vector<length_t> startPos;    // the start positions of the sequences
@@ -140,7 +139,9 @@ class IndexInterface {
                           std::vector<length_t>& array);
 
     /**
-     * Populate the seed table
+     * Populate the seed table: for every wordSize-mer that occurs in the text,
+     * store the ranges of its exact matches. Needs the FM index, so it must be
+     * called after the index files have been read.
      * @param verbose if steps are written to cout
      */
     void populateTable(bool verbose);
@@ -512,8 +513,12 @@ class IndexInterface {
      */
     IndexInterface(const std::string& baseFile, bool verbose = true,
                    bool noCIGAR = false, length_t wordSize = 10)
-        : baseFile(baseFile), wordSize(wordSize), noCIGAR(noCIGAR) {
+        : baseFile(baseFile), noCIGAR(noCIGAR) {
         readMetaAndCounts(baseFile, verbose);
+
+        // the text length is known now: create the (still empty) seed table.
+        // It is filled later by populateTable().
+        seedTable = SeedTable(wordSize, textLength);
     }
 
     /**
@@ -557,7 +562,7 @@ class IndexInterface {
      * @returns the wordsize of the mers stored in the table
      */
     length_t getWordSize() const {
-        return wordSize;
+        return seedTable.getWordSize();
     }
 
     /**
@@ -580,23 +585,18 @@ class IndexInterface {
     virtual SARangePair getRangeOfSingleChar(char c) const = 0;
 
     /**
-     * Look up a seed in forward text order, even during backward search.
+     * Look up the exact ranges of a seed in the seed table. The seed is read
+     * from left to right as it occurs in the text, independently of the
+     * direction in which the search is extending.
+     * Warning: This function assumes p is of size wordSize.
+     * @param p The substring to find the ranges of.
+     * @returns the ranges corresponding to substring p, if no pair can be
+     * found (or p contains a character that is not in the alphabet, such as N)
+     * it returns empty ranges.
      */
     SARangePair lookUpInKmerTable(const Substring& p) const {
-        assert(p.size() == wordSize);
-        const char* seed = p.getText().data() + p.begin();
-        uint32_t key = 0;
-        for (size_t i = 0; i < wordSize; ++i) {
-            const int symbol = sigma.c2i(seed[i]);
-            if (symbol <= 0) // absent symbol (including N) or sentinel
-                return SARangePair();
-            key = (key << 2) | (symbol - 1);
-        }
-
-        if (!denseTable.empty())
-            return denseTable[key];
-        const auto it = sparseTable.find(key);
-        return it == sparseTable.end() ? SARangePair() : it->second;
+        assert(p.size() == getWordSize());
+        return seedTable.find(p, sigma);
     }
 
     const std::vector<std::string>& getSeqNames() const {

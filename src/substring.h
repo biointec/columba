@@ -269,35 +269,6 @@ class Substring {
         startIndex--;
     }
 
-    /**
-     * Check if this substring contains an N
-     */
-    bool containsN() const {
-        for (length_t i = startIndex; i < endIndex; i++) {
-            if (text->at(i) == 'N') {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * @brief Checks if this substring equals a given string
-     * @param s the string to compare to
-     * @returns true if the substring equals the string
-     */
-    bool equals(const std::string& s) const {
-        if (s.size() != size()) {
-            return false;
-        }
-        for (length_t i = 0; i < size(); i++) {
-            if ((*this)[i] != s[i]) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     const std::string& getText() const {
         return *text;
     }

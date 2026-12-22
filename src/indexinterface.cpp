@@ -340,28 +340,33 @@ bool IndexInterface::readArray(const string& filename,
 }
 
 void IndexInterface::populateTable(bool verbose) {
+    const size_t wordSize = seedTable.getWordSize();
+
     if (wordSize == 0) {
-        denseTable.push_back(getCompleteRange());
+        // the only "seed" is the empty string: its range is the whole index
+        seedTable.insert(0, getCompleteRange());
         return;
     }
-    if (wordSize > 15)
-        throw invalid_argument("k-mer size must be at most 15");
 
     if (verbose) {
         stringstream ss;
-        ss << "Populating FM-range table with " << wordSize << "-mers...";
+        ss << "Populating FM-range table with " << wordSize << "-mers (";
+        if (seedTable.isDense()) {
+            ss << "dense, " << seedTable.getNumSlots() << " slots";
+        } else {
+            ss << "sparse";
+        }
+        ss << ")...";
         logger.logInfo(ss);
     }
 
-    // There are at most textLength distinct seeds. Avoid allocating 4^k
-    // ranges for a short reference or a large user-specified k.
-    const size_t slots = size_t(1) << (2 * wordSize);
-    if (slots <= textLength)
-        denseTable.resize(slots);
-
+    // the table must have bidirectional ranges: build it in forward direction,
+    // so that the first character of a k-mer is the first one that is added
     setDirection(FORWARD, false);
-    // Depth-first traversal keeps the parent key valid until all its
-    // children have been visited. Extend it once per edge.
+
+    // Depth-first traversal: the key of a node is the key of its parent (which
+    // is still stored in prefix, as all its children are visited before it
+    // is overwritten) extended with one symbol. This costs one step per node.
     vector<uint32_t> prefix(wordSize + 1);
     vector<FMPosExt> stack;
     Counters counters;
@@ -373,20 +378,17 @@ void IndexInterface::populateTable(bool verbose) {
 
         const auto depth = curr.getRow();
         const int symbol = sigma.c2i(curr.getCharacter());
-        assert(symbol >= 1 && symbol <= 4);
-        const uint32_t key = (prefix[depth - 1] << 2) | (symbol - 1);
+        const uint32_t key = SeedTable::extendKey(prefix[depth - 1], symbol);
         prefix[depth] = key;
 
-        if (depth == wordSize) {
+        if (depth == wordSize) { // max depth reached
 #ifdef RUN_LENGTH_COMPRESSION
             updateRangeSARuns(curr.getRangesMutable());
 #endif
-            if (!denseTable.empty())
-                denseTable[key] = curr.getRanges();
-            else
-                sparseTable.emplace(key, curr.getRanges());
-        } else // add extra characters
+            seedTable.insert(key, curr.getRanges());
+        } else { // add extra characters
             extendFMPos(curr, stack, counters);
+        }
     }
 }
 
@@ -1029,11 +1031,13 @@ void IndexInterface::exactMatchesOutput(const string& s, Counters& counters,
 
 #ifndef RUN_LENGTH_COMPRESSION
     // Reuse the suffix interval already computed by populateTable().
+    const length_t wordSize = getWordSize();
     if (wordSize && i >= wordSize) {
         i -= wordSize;
         range = lookUpInKmerTable(Substring(&s, i, s.size())).getRangeSA();
-        if (range.empty())
+        if (range.empty()) {
             return;
+        }
     }
 #endif
     for (; i-- > 0;) {
