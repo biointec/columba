@@ -320,8 +320,6 @@ void Reader::readerThread() {
             inputBlocks.pop_back();
             inputLock.unlock();
 
-            block.setTargetChunkSize(targetChunkSize);
-
             // B) fill up the block (only this thread has access)
             // no mutexes are held by this thread at this point
             if (pairedEnd)
@@ -334,6 +332,11 @@ void Reader::readerThread() {
             // empty block: end-of-file reached
             if (block.empty())
                 break;
+
+            // Full blocks keep the adaptive chunk size. Spread a short final
+            // block across the workers too. getNextChunk keeps mates together.
+            block.setTargetChunkSize((block.size() + numberOfWorkerThreads - 1) /
+                                     numberOfWorkerThreads);
 
             // C) push the record block onto the worker queue
             unique_lock<mutex> workLock(workMutex);

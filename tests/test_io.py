@@ -370,7 +370,8 @@ class MapperIO(unittest.TestCase):
             self.assertEqual(sum(not line.startswith("@") for line in rows), 3000)
 
     def test_ordered_pairs_after_inference(self):
-        names = [f"r{i}" for i in range(6000)]
+        # An uneven final block must keep mates together across chunks.
+        names = [f"r{i}" for i in range(6001)]
         for mate, offset in enumerate((0, 100)):
             with (self.work / f"mate{mate}.fa").open("w") as reads:
                 for i, name in enumerate(names):
