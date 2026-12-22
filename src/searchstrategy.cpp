@@ -619,6 +619,14 @@ vector<TextOcc> SearchStrategy::combineOccVectors(OccVector& ovFW,
     return matches;
 }
 
+// At budget one, edit filtering merges hits up to two bases apart.
+// Two exact hits on the same strand that close require a read of period
+// one or two. Keep the exact pass for those reads to preserve hits and MAPQ.
+static bool hasShortPeriod(const string& read) {
+    return read.size() <= 2 ||
+           std::equal(read.begin() + 2, read.end(), read.begin());
+}
+
 bool SearchStrategy::findBestAlignments(const ReadBundle& bundle,
                                         OccVector& ovFW, OccVector& ovRC,
                                         Counters& counters, uint32_t x,
@@ -629,13 +637,13 @@ bool SearchStrategy::findBestAlignments(const ReadBundle& bundle,
     const auto& read = bundle.getRead();
     const auto& revC = bundle.getRevComp();
 
+    // With one extra stratum we always need budget one if permitted.
+    // Starting at larger x would also change later search budgets.
+    const bool skipExact = x == 1 && cutOff > 0 && !hasShortPeriod(read);
     // processSeq fills all missing distances through k. Check every newly
     // covered stratum, including zero and hits cached during pair inference.
-    // A read that maps needs a search up to at least x (it must reach
-    // best + x >= x), so start there instead of stepping through smaller
-    // distances. The strata below x are still checked, as first starts at 0.
     uint32_t first = 0;
-    for (uint32_t k = std::min(x, cutOff);;) {
+    for (uint32_t k = skipExact ? 1 : 0;;) {
         processSeq(read, status, FORWARD_STRAND, k, ovFW, counters);
         processSeq(revC, status, REVERSE_C_STRAND, k, ovRC, counters);
         for (uint32_t l = first; l <= std::min(k, best + x); ++l) {
@@ -1068,10 +1076,12 @@ vector<PairedTextOccs> SearchStrategy::matchApproxPairedEndBestPlusX(
     // Each orientation search returns only its lowest occupied stratum.
     // Append it and continue above its actual score until best + x.
     const length_t limit = cutOff1 + cutOff2;
+    // As in the single-end search, still check stratum zero.
+    const bool skipExact = x == 1 && limit > 0 &&
+                           !hasShortPeriod(pair.getRead1()) &&
+                           !hasShortPeriod(pair.getRead2());
     length_t first = 0;
-    // As above, no search below x is needed. The strata below x are still
-    // covered because first starts at 0.
-    for (length_t k = min(x, limit);;) {
+    for (length_t k = skipExact ? 1 : 0;;) {
         vector<PairedTextOccs> next;
         (this->*processOriBestPtr)(pair, fw1, fw2, rc1, rc2, next, maxFragSize,
                                    minFragSize, k, first, counters);

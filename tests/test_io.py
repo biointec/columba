@@ -126,6 +126,28 @@ class MapperIO(unittest.TestCase):
                 self.assertEqual({row[2] for row in rows}, expected)
                 self.assertIn("NM:i:0", rows[0])
 
+    def test_best_plus_one_preserves_nearby_exact_hits(self):
+        # The edit filter at budget one groups starts up to two bases
+        # apart. Losing one exact hit would also inflate the primary MAPQ.
+        ref = "G" + "A" * 101 + "G" + "AC" * 51 + "G" + self.sequence
+        (self.work / "period.fa").write_text(f">ref\n{ref}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "period", "-f", "period.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        mate = self.sequence[20:120].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "period_mate.fa").write_text(f">q\n{mate}\n")
+        paired = ["-F", "period_mate.fa", "-nI"]
+        for seq, starts in [("A" * 100, [2, 3]), ("AC" * 50, [104, 106])]:
+            (self.work / "period_read.fa").write_text(f">q\n{seq}\n")
+            for x, flags in [(0, []), (1, []), (2, []), (1, paired)]:
+                with self.subTest(seq=seq, x=x, flags=flags):
+                    run = self.map_reads("-f", "period_read.fa", "-x", str(x),
+                                         "-o", "period.sam", *flags, index="period")
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    exact = [r for r in self.sam_rows("period.sam")
+                             if "NM:i:0" in r and not int(r[1]) & 128]
+                    self.assertCountEqual([int(r[3]) for r in exact], starts)
+                    self.assertEqual(exact[0][4], "3")
+
     def sam_rows(self, name):
         return [line.split("\t") for line in (self.work / name).read_text().splitlines()
                 if not line.startswith("@")]
