@@ -1,6 +1,7 @@
 #ifndef SUFFIXARRAY_H
 #define SUFFIXARRAY_H
 
+#include "../indexio.h"
 #include "../bitvec.h"
 #include "../definitions.h"
 #include "../logger.h"
@@ -227,19 +228,16 @@ class SparseSuffixArray {
      * @param basename The base name of the files to write.
      */
     void write(const std::string& basename) const {
-        {
-            std::ofstream ofs(basename + ".sa.bv." +
-                                  std::to_string(sparseNessFactor),
-                              std::ios::binary);
-            bitvector.write(ofs);
-        }
-        {
-            std::ofstream ofs(basename + ".sa." +
-                                  std::to_string(sparseNessFactor),
-                              std::ios::binary);
-            ofs.write((char*)sparseSA.data(),
-                      sparseSA.size() * sizeof(length_t));
-        }
+        const auto factor = std::to_string(sparseNessFactor);
+        const auto bvName = basename + ".sa.bv." + factor;
+        std::ofstream bvFile(bvName, std::ios::binary);
+        bitvector.write(bvFile);
+        closeIndexFile(bvFile, bvName);
+
+        const auto saName = basename + ".sa." + factor;
+        std::ofstream saFile(saName, std::ios::binary);
+        saFile.write((char*)sparseSA.data(), sparseSA.size() * sizeof(length_t));
+        closeIndexFile(saFile, saName);
     }
 
     length_t inline getFactor() const {

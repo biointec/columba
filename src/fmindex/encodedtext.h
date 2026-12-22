@@ -20,6 +20,7 @@
 #ifndef ENCODEDTEXT_H
 #define ENCODEDTEXT_H
 
+#include "../indexio.h"
 #include "../alphabet.h"
 
 #include <cmath>
@@ -210,6 +211,7 @@ class EncodedText {
         ofs.write((char*)&vectorSize, sizeof(size_t));
         ofs.write((char*)encodedText.data(),
                   encodedText.size() * sizeof(uint64_t));
+        closeIndexFile(ofs, filename);
     }
 
     /**

@@ -20,6 +20,7 @@
 #ifndef BWTREPR_H
 #define BWTREPR_H
 
+#include "../indexio.h"
 #include "../alphabet.h"
 #include "../bitvec.h"
 #include <vector>
@@ -117,6 +118,7 @@ class BWTRepresentation { // e.g. S = 5 for DNA (A,C,G,T + $)
 
         ofs.write((char*)&dollarPos, sizeof(dollarPos));
         bv.write(ofs);
+        closeIndexFile(ofs, filename);
     }
 
     /**

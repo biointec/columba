@@ -203,6 +203,29 @@ class MapperIO(unittest.TestCase):
             self.assertGreater(run.returncode, 0)
             self.assertEqual(reads.read_text(), original)
 
+    @unittest.skipUnless(hasattr(signal, "SIGXFSZ"), "requires POSIX file limits")
+    def test_index_write_failure(self):
+        import resource
+
+        def limit_output():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+        run = subprocess.run([BUILD / "columba_build", "-r", "limited", "-f", "ref.fa"],
+                             cwd=self.work, capture_output=True, timeout=10,
+                             preexec_fn=limit_output)
+        self.assertGreater(run.returncode, 0)
+        self.assertIn(b"limited.txt.bin", run.stdout + run.stderr)
+        self.assertNotIn(b"completed successfully", run.stdout)
+
+    def test_invalid_reference_records(self):
+        for contents in ("", ">empty\n>ok\nACGT\n", ">ok\nACGT\n>empty\n", ">\nACGT\n"):
+            (self.work / "emptyref.fa").write_text(contents)
+            run = subprocess.run([BUILD / "columba_build", "-r", "invalid", "-f", "emptyref.fa"],
+                                 cwd=self.work, capture_output=True, timeout=10)
+            self.assertGreater(run.returncode, 0)
+            self.assertIn(b"emptyref.fa", run.stdout + run.stderr)
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.
