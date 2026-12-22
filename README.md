@@ -334,6 +334,10 @@ To do paired end alignment run:
 ./columba <options> -r base -f <read_file_1> -F <read_file_2>
 ```
 
+The two files must contain the same number of reads in the same order.
+Columba compares the identifiers before the first space or tab and accepts matching names or a shared name followed by `/1` and `/2` respectively.
+For the latter, both SAM records use the shared name. A mismatch stops mapping and preserves any existing regular output file.
+
 If you have a single interleaved reads file, you can de-interleave them using [this one-line script](https://gist.github.com/nathanhaigh/4544979).
 
 By default, the orientation of the pairs and the fragment size are inferred.
@@ -369,6 +373,7 @@ Note that this option slows down Columba.
 
 By default Columba outputs in SAM format to ColumbaOutput.sam.
 You can specify another output file by using the `-o` (`--output-file`) option.
+The output directory must already exist. Use separate files for input reads, alignment output and logs.
 By default, each separate alignment of a single read has its own SAM record.
 In single-end alignment, you can choose to have all alignments of the same read in one record by using the XA tag.
 You can set this by using the `-XA` (`--XA-tag`) flag.
