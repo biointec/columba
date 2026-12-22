@@ -1096,6 +1096,16 @@ class SearchStrategy {
     // PRIVATE FUNCTIONS: PAIRED END - PAIRING
     // ----------------------------------------------------------------------------
 
+#ifndef RUN_LENGTH_COMPRESSION
+    void pairIntervals(std::vector<TextOcc>& up, std::vector<TextOcc>& down,
+                       std::vector<PairedTextOccs>& pairs, length_t minFrag,
+                       length_t maxFrag, length_t uMax, length_t dMax,
+                       Counters& counters, const std::string& uSeq,
+                       const std::string& dSeq,
+                       const std::vector<TextOcc>* upLower = nullptr,
+                       const std::vector<TextOcc>* downLower = nullptr) const;
+#endif
+
     /**
      * Finds approximate paired-end matches between two sets of occurrences:
      * one set for each read in the pair. The matches are represented as

@@ -147,18 +147,6 @@ class IndexInterface {
     void populateTable(bool verbose);
 
     // ----------------------------------------------------------------------------
-    // ROUTINES FOR ACCESSING DATA STRUCTURE
-    // ----------------------------------------------------------------------------
-
-    /**
-     * Get the start positions of the sequences
-     * @return The start positions vector
-     */
-    const std::vector<length_t>& getStartPositions() const {
-        return startPos;
-    }
-
-    // ----------------------------------------------------------------------------
     //  APPROXIMATE PATTERN MATCHING
     // ----------------------------------------------------------------------------
     /**
@@ -497,6 +485,14 @@ class IndexInterface {
     }
 
   public:
+    /**
+     * Get the start positions of the sequences
+     * @return The start positions vector
+     */
+    const std::vector<length_t>& getStartPositions() const {
+        return startPos;
+    }
+
     // ----------------------------------------------------------------------------
     // INITIALIZATION ROUTINES
     // ----------------------------------------------------------------------------

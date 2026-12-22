@@ -19,6 +19,9 @@
  ******************************************************************************/
 
 #include "searchstrategy.h"
+#ifndef RUN_LENGTH_COMPRESSION
+#include "intervalpairing.h"
+#endif
 #include "logger.h"    // for Logger, logger
 #include "substring.h" // for Substring
 
@@ -928,6 +931,31 @@ void SearchStrategy::processComb(
             if (dDist > maxDown || dDist < minDDist) {
                 continue;
             }
+#ifndef RUN_LENGTH_COMPRESSION
+            // A first best stratum has no cheaper eligible witnesses.
+            // Keep the simple scan for tiny first-stratum products.
+            auto& up = uVector[uDist].second;
+            auto& down = dVector[dDist].second;
+            const bool extra = minTotDist > 0 && x > 0;
+            if (distanceMetric == EDIT &&
+                (extra || up.size() > 16 || down.size() > 16) &&
+                !std::getenv("COLUMBA_FULL_INTERVALS")) {
+                if (!up.empty() && !down.empty()) {
+                    auto less = [](const TextOcc& a, const TextOcc& b) {
+                        if (a.getIndexBegin() != b.getIndexBegin())
+                            return a.getIndexBegin() < b.getIndexBegin();
+                        return a.getIndexEnd() < b.getIndexEnd();
+                    };
+                    if (!std::is_sorted(down.begin(), down.end(), less))
+                        std::sort(down.begin(), down.end(), less);
+                    pairIntervals(up, down, pairs, minFragSize, maxFragSize,
+                                  maxUp, maxDown, counters, uSeq, dSeq,
+                                  extra && uDist ? &uVector[uDist - 1].second : nullptr,
+                                  extra && dDist ? &dVector[dDist - 1].second : nullptr);
+                }
+                continue;
+            }
+#endif
             set<length_t> uTrimmedIds;
             set<length_t> dTrimmedIds;
             // pair the occurrences that have a distance of uDist +
@@ -1296,6 +1324,33 @@ vector<TextOcc>::iterator findFirstOccAfter(vector<TextOcc>& occs,
                        });
 }
 
+#ifndef RUN_LENGTH_COMPRESSION
+void SearchStrategy::pairIntervals(
+    vector<TextOcc>& upstreamOccs, vector<TextOcc>& downStreamOccs,
+    vector<PairedTextOccs>& pairs, length_t minFragSize, length_t maxFragSize,
+    length_t uMax, length_t dMax, Counters& counters, const string& uSeq,
+    const string& dSeq, const vector<TextOcc>* upLower,
+    const vector<TextOcc>* downLower) const {
+    const auto rows = interval_pairing::join(
+        upstreamOccs, downStreamOccs, index.getStartPositions(), minFragSize,
+        maxFragSize, upLower, downLower);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].empty())
+            continue;
+        auto& up = upstreamOccs[i];
+        if (assignSequenceAndCIGAR(up, counters, uMax, uSeq) != FOUND)
+            throw std::logic_error("Invalid upstream interval");
+        for (auto j : rows[i]) {
+            auto& down = downStreamOccs[j];
+            if (assignSequenceAndCIGAR(down, counters, dMax, dSeq) != FOUND ||
+                up.getAssignedSequenceID() != down.getAssignedSequenceID())
+                throw std::logic_error("Invalid downstream interval");
+            pairs.emplace_back(up, down);
+        }
+    }
+}
+#endif
+
 void SearchStrategy::pairOccurrences(vector<TextOcc>& upstreamOccs,
                                      vector<TextOcc>& downStreamOccs,
                                      vector<PairedTextOccs>& pairs,
@@ -1310,6 +1365,14 @@ void SearchStrategy::pairOccurrences(vector<TextOcc>& upstreamOccs,
     if (upstreamOccs.size() == 0 || downStreamOccs.size() == 0) {
         return;
     }
+
+#ifndef RUN_LENGTH_COMPRESSION
+    if (distanceMetric == EDIT && !std::getenv("COLUMBA_FULL_INTERVALS")) {
+        pairIntervals(upstreamOccs, downStreamOccs, pairs, minFragSize,
+                      maxFragSize, maxED, maxED, counters, uSeq, dSeq);
+        return;
+    }
+#endif
 
     // loop over all matches of the upstream read
     for (auto& upStreamOcc : upstreamOccs) {
@@ -1920,7 +1983,8 @@ void SearchStrategy::generateSAMPairedEnd(vector<PairedTextOccs>& pairedMatches,
 #ifndef RUN_LENGTH_COMPRESSION
     if (distanceMetric == EDIT &&
         pairedMatches.front().getUpStream().isValid() &&
-        pairedMatches.front().getDownStream().isValid())
+        pairedMatches.front().getDownStream().isValid() &&
+        pairedMatches.front().isDiscordant())
         compact(pairedMatches);
 #endif
 // sort the paired matches on their
