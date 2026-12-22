@@ -145,3 +145,30 @@ both ALL and BEST. A separate full-interval output check also matched.
 The independent oracle passed 20,682 cases, including 366,139 eligible
 pairs and 121,872 survivors, in both the 32-bit test build and a standalone
 64-bit coordinate build with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+## Verifying the follow-up experiments
+
+The local experiment table above describes the join alone. The following
+commits add two independent changes.
+
+- Standalone Vanilla ALL can drop dominated intervals before generating
+  CIGAR strings. When pairing fails, unpaired mates use the same compact
+  reporting definition as single-end mapping. Compare those records with
+  two independent single-end runs. Set `COLUMBA_FULL_INTERVALS=1` to
+  request all intervals, including redundant ones. This also uses the
+  original exhaustive join, which can be expensive.
+- Set `COLUMBA_USE_LB=1` to try the disjoint absent-substring lower bound.
+  The default is off. After a failed exact search on a strand, the first
+  request for a higher BEST budget computes the bound and marks cheaper
+  strata as empty. A missing piece requires an edit within the piece. The
+  pieces do not overlap, so their costs add. An exact k-mer can skip a
+  known matching suffix. A missing k-mer falls back to one-base extensions
+  to find the first absent suffix. This switch does not prune ALL or the
+  initial ALL pass used in paired inference.
+
+Both environment switches test for presence. Unset them to disable them.
+For a direct comparison, use one index, ordered output (`-R`), identical
+fragment bounds and thread count, and compare SAM records excluding headers.
+For the lower bound the output should be identical to the default. For
+compact ALL fallback, compare the primary records, concordant records and
+best unpaired sets separately from the intentionally reduced secondary output.

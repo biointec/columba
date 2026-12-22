@@ -850,6 +850,19 @@ bool SearchStrategy::processSeq(const string& seq, const PairStatus status,
                     [](const BoolAndVector& pair) { return !pair.first; });
         length_t minD = min((length_t)distance(vector.begin(), it), maxDist);
 
+#ifndef RUN_LENGTH_COMPRESSION
+        // Standalone experiment. Only pay for the bound if the strand
+        // failed exact search and a second budget is actually requested.
+        static const bool useBound = std::getenv("COLUMBA_USE_LB") != nullptr;
+        if (useBound && distanceMetric == EDIT && minD == 1 &&
+            vector[0].second.empty()) {
+            const auto bound = index.absentPieceBound(seq, vector.size());
+            while (minD < bound)
+                vector[minD++].first = true;
+            if (minD > maxDist)
+                return false;
+        }
+#endif
         auto occs = mapRead(seq, maxDist, counters, status, strand, minD);
 
         // the mapped occurrences can be between the min and max

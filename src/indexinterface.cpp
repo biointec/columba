@@ -1635,6 +1635,33 @@ struct IntervalHit {
 };
 } // namespace
 
+length_t IndexInterface::absentPieceBound(const string& read,
+                                            length_t stop) const {
+    length_t bound = 0;
+    size_t end = read.size();
+    while (end && bound < stop) {
+        auto range = getCompleteRange().getRangeSA();
+        // An existing k-mer certifies all its suffixes. On a miss go back
+        // to single-base extensions, so cuts remain greedy.
+        if (wordSize && end >= wordSize) {
+            auto seed = lookUpInKmerTable(
+                Substring(read, end - wordSize, end)).getRangeSA();
+            if (!seed.empty()) {
+                range = seed;
+                end -= wordSize;
+            }
+        }
+        while (end) {
+            const auto c = sigma.c2i(read[--end]);
+            if (c == -1 || !findRangeWithExtraCharBackward(c, range, range)) {
+                ++bound;
+                break;
+            }
+        }
+    }
+    return bound;
+}
+
 vector<TextOcc> IndexInterface::intervalMatches(const string& read, int k,
                                                 int minD,
                                                 Counters& counters) const {

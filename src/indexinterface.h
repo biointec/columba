@@ -627,6 +627,9 @@ class IndexInterface {
     // ----------------------------------------------------------------------------
 
 #ifndef RUN_LENGTH_COMPRESSION
+    // Greedy disjoint absent substrings lower-bound the edit distance.
+    length_t absentPieceBound(const std::string& read, length_t stop) const;
+
     // Return distinct valid spans with minimum cost in [minD, k].
     std::vector<TextOcc> intervalMatches(const std::string& read, int k, int minD,
                                          Counters& counters) const;

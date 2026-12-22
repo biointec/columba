@@ -234,6 +234,27 @@ class MapperIO(unittest.TestCase):
                     if single:
                         self.assertEqual(len(single), 13 if full else 1)
 
+    def test_absent_piece_bound(self):
+        # Empty exact strata, an ambiguous base, and a reverse complement.
+        seq = list(self.sequence[75:175])
+        for j in (20, 52, 86):
+            seq[j] = "A" if seq[j] != "A" else "C"
+        reads = ["".join(seq), "N" + "".join(seq[1:]), "N" * 100,
+                 "".join(seq).translate(str.maketrans("ACGT", "TGCA"))[::-1]]
+        (self.work / "lb.fa").write_text("".join(
+            f">q{i}\n{read}\n" for i, read in enumerate(reads)))
+        results = []
+        for enabled in (False, True):
+            env = os.environ.copy()
+            env.pop("COLUMBA_USE_LB", None)
+            if enabled:
+                env["COLUMBA_USE_LB"] = "1"
+            run = self.map_reads("-f", "lb.fa", "-I", "95", "-x", "1",
+                                 "-o", "lb.sam", env=env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            results.append(sorted(self.sam_rows("lb.sam")))
+        self.assertEqual(*results)
+
     def test_unpaired_sam_strands(self):
         # The reverse hit precedes the forward hit, incompatible with FR.
         reverse = self.sequence[:100].translate(str.maketrans("ACGT", "TGCA"))[::-1]
