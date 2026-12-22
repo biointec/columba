@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <assert.h>                 // for assert
+#include <cstdlib>
+#include <cstring>
 #include <cstdint>                  // for uint16_t
 #include <fmt/format.h>             // for fmt::to_string
 #include <fstream>                  // for operator<<, ifstream, basic_ostream
@@ -1549,3 +1551,306 @@ vector<TextOcc> IndexInterface::getUniqueTextOccurrences(
 
     return nonRedundantOcc;
 }
+
+#ifndef RUN_LENGTH_COMPRESSION
+namespace {
+// Global edit cost from the read flank to every text prefix. On diagonal
+// q = text length - read length, track the furthest reachable read row.
+// The first score that reaches the final row is exact for that endpoint.
+template <int step>
+int flank(const char* pattern, int m, const char* text, int n, int k,
+          int* costs) {
+    if (m > n + k)
+        return k + 1;
+    int rows[2][2 * MAX_K_EDIT + 3];
+    int* prev = rows[0] + MAX_K_EDIT + 1;
+    int* next = rows[1] + MAX_K_EDIT + 1;
+    int minimum = k + 1;
+    std::fill(costs - k, costs + k + 1, k + 1);
+    for (int d = 0; d <= k; ++d) {
+        for (int q = -d; q <= d; ++q) {
+            int i = 0;
+            if (d) {
+                if (q >= 2 - d)
+                    i = prev[q - 1]; // consume text
+                if (q <= d - 2)
+                    i = std::max(i, prev[q + 1] + 1); // consume read
+                if (q > -d && q < d)
+                    i = std::max(i, prev[q] + 1);
+            }
+            // Ignore matches beyond either boundary. Reach can overshoot
+            // the target because prefix distance never drops on a diagonal.
+            while (i < m && i + q < n &&
+                   pattern[step * i] == text[step * (i + q)])
+                ++i;
+            next[q] = i;
+            if (i >= m && m + q >= 0 && m + q <= n && costs[q] > d) {
+                costs[q] = d;
+                minimum = std::min(minimum, d);
+            }
+        }
+        std::swap(prev, next);
+    }
+    return minimum;
+}
+
+// Bit i records whether the first i symbols of the neighboring block
+// match the text consumed so far with at most zero or one edit. Stop
+// at the first qualifying prefix. Descendants can only rediscover
+// positions of this exact seed, whose full flanks are verified later.
+template <class Add, class Push>
+void extendNeighbor(const SARangePair& range, int depth, uint64_t exact,
+                    uint64_t one, const uint64_t* eq, uint64_t done,
+                    const Add& add, const Push& push) {
+    if (range.width() == 1 || (one & done)) {
+        add(range, depth);
+        return;
+    }
+    for (int c = 1; c < ALPHABET; ++c) {
+        const auto match = (exact << 1) & eq[c];
+        // Match, skip a text symbol, substitute, or skip a read symbol.
+        const auto next = ((one << 1) & eq[c]) | exact | ((exact | match) << 1);
+        SARangePair child;
+        if (next && push(c, range, child))
+            extendNeighbor(child, depth + 1, match, next, eq, done, add, push);
+    }
+}
+
+// Hash four consecutive bytes. A collision can only retain extra work.
+inline unsigned quad(const char* x) {
+    uint32_t v;
+    std::memcpy(&v, x, 4);
+    return (((v >> 1) & 0x03030303u) * 0x01041040u) >> 24;
+}
+
+struct IntervalHit {
+    length_t begin, end, score;
+    bool operator<(const IntervalHit& b) const {
+        if (begin != b.begin)
+            return begin < b.begin;
+        if (end != b.end)
+            return end < b.end;
+        return score < b.score;
+    }
+};
+} // namespace
+
+length_t IndexInterface::absentPieceBound(const string& read,
+                                            length_t stop) const {
+    length_t bound = 0;
+    size_t end = read.size();
+    while (end && bound < stop) {
+        auto range = getCompleteRange().getRangeSA();
+        // An existing k-mer certifies all its suffixes. On a miss go back
+        // to single-base extensions, so cuts remain greedy.
+        if (wordSize && end >= wordSize) {
+            auto seed = lookUpInKmerTable(
+                Substring(read, end - wordSize, end)).getRangeSA();
+            if (!seed.empty()) {
+                range = seed;
+                end -= wordSize;
+            }
+        }
+        while (end) {
+            const auto c = sigma.c2i(read[--end]);
+            if (c == -1 || !findRangeWithExtraCharBackward(c, range, range)) {
+                ++bound;
+                break;
+            }
+        }
+    }
+    return bound;
+}
+
+vector<TextOcc> IndexInterface::intervalMatches(const string& read, int k,
+                                                int minD,
+                                                Counters& counters) const {
+    if (k > MAX_K_EDIT)
+        throw std::invalid_argument("Interval budget exceeds MAX_K_EDIT");
+    const auto& text = getText();
+    const int m = read.size();
+    if (std::count(read.begin(), read.end(), 'N') > k)
+        return {};
+    vector<IntervalHit> hits;
+
+    int l[2 * MAX_K_EDIT + 1], r[2 * MAX_K_EDIT + 1];
+    auto L = l + MAX_K_EDIT, R = r + MAX_K_EDIT;
+    // No nonempty block is guaranteed when all read symbols may be
+    // edited. This rare ALL case needs a direct scan of possible starts.
+    if (m <= k) {
+        vector<TextOcc> result;
+        for (size_t j = 1; j < startPos.size(); ++j) {
+            for (auto p = startPos[j - 1]; p < startPos[j]; ++p) {
+                int n = std::min<length_t>(startPos[j] - p, m + k);
+                flank<1>(read.data(), m, text.data() + p, n, k, R);
+                for (int w = 1; w <= n; ++w)
+                    if (R[w - m] >= minD && R[w - m] <= k)
+                        result.emplace_back(Range(p, p + w), R[w - m], strand,
+                                            pairStatus);
+            }
+        }
+        return result;
+    }
+    // Greedily grow disjoint exact blocks until each has a small suffix
+    // array range. On repetitive inputs relax the limit and retry. The
+    // final balanced split is unconditional, so no hits are truncated.
+    struct Seed {
+        int begin, end;
+        SARangeBackwards range;
+    };
+    Seed seeds[MAX_K_EDIT + 1];
+    static const bool uniform =
+        std::getenv("COLUMBA_UNIFORM_BLOCKS") != nullptr;
+    bool balanced = false;
+    for (int attempt = uniform ? 2 : 0;; ++attempt) {
+        balanced = attempt == 2;
+        const length_t target = length_t(1) << (attempt * 4 + 1);
+        int end = m, n = 0;
+        for (; n <= k && end > 0; ++n) {
+            auto range = getCompleteRange().getRangeSA();
+            const int lower = attempt == 2 ? (k - n) * m / (k + 1) : 0;
+            int begin = end;
+            if (end - lower >= int(wordSize)) {
+                begin -= wordSize;
+                range =
+                    lookUpInKmerTable(Substring(read, begin, end)).getRangeSA();
+            }
+            while (begin > lower && !range.empty() &&
+                   (attempt == 2 || range.width() > target)) {
+                const auto c = sigma.c2i(read[--begin]);
+                if (c == -1 ||
+                    !findRangeWithExtraCharBackward(c, range, range)) {
+                    range = SARangeBackwards();
+                    break;
+                }
+            }
+            if (attempt < 2 && range.width() > target)
+                break;
+            seeds[n] = {balanced ? lower : begin, end, range};
+            end = attempt == 2 ? lower : begin;
+        }
+        if (n == k + 1)
+            break;
+    }
+    // If there is a singleton, choose the cheapest possible one. Every
+    // other block can then be paired with its neighbor on the same side.
+    int single = k + 1;
+    if (k % 2 == 0) {
+        single = 0;
+        for (int j = 2; j <= k; j += 2)
+            if (seeds[j].range.width() < seeds[single].range.width())
+                single = j;
+    }
+    uint32_t mask[256];
+    int chunks = 0;
+    for (int block = 0; block <= k; ++block) {
+        const auto& seed = seeds[block];
+        if (seed.range.empty())
+            continue;
+        int a = seed.begin, b = seed.end;
+        vector<length_t> positions;
+        // Pair adjacent blocks. Some group of weight w must have fewer
+        // than w edits. For w=2 one block is exact and the other costs
+        // at most one. Narrow large SA ranges before locating them.
+        const int neighbor =
+            (block + (block > single)) % 2 ? block - 1 : block + 1;
+        if (balanced && !uniform && block != single &&
+            seed.range.width() > 32) {
+            const bool forward = neighbor < block;
+            // The first 63 symbols suffice for a necessary test.
+            const int len = std::min(63, forward ? seeds[neighbor].end - b
+                                                 : a - seeds[neighbor].begin);
+            auto current = getCompleteRange();
+            for (int i = b - 1; i >= a; --i)
+                findRangesWithExtraCharBackward(sigma.c2i(read[i]), current,
+                                                current);
+            auto add = [&](const SARangePair& range, int depth) {
+                for (auto pos : getBeginPositions(range.getRangeSA(), 0))
+                    positions.push_back(pos + (forward ? 0 : depth));
+            };
+            auto push = [&](int c, const SARangePair& from, SARangePair& to) {
+                if (c < 1 || !sigma.i2c(c))
+                    return false;
+                return forward ? findRangesWithExtraCharForward(c, from, to)
+                               : findRangesWithExtraCharBackward(c, from, to);
+            };
+            auto symbol = [&](int i) {
+                return sigma.c2i(read[forward ? b + i : a - 1 - i]);
+            };
+            uint64_t eq[ALPHABET] = {};
+            for (int i = 0; i < len; ++i) {
+                int c = symbol(i);
+                if (c > 0)
+                    eq[c] |= uint64_t(2) << i;
+            }
+            const uint64_t done = uint64_t(1) << len;
+            extendNeighbor(current, 0, 1, 3, eq, done, add, push);
+        } else {
+            positions = getBeginPositions(seed.range, 0);
+        }
+        counters.inc(Counters::TOTAL_REPORTED_POSITIONS, positions.size());
+        // Amortize the table only on common seeds. For each disjoint
+        // text 4-mer, record which hashes occur within k of its expected
+        // read offset. A useful table needs more than k chunks.
+        if (!uniform && !chunks && positions.size() >= 32 && m >= 6 * k + 4) {
+            chunks = std::min(32, (m - 2 * k) / 4);
+            std::fill(mask, mask + 256, 0);
+            for (int i = 0; i < chunks; ++i) {
+                for (int j = 0; j <= 2 * k; ++j)
+                    mask[quad(read.data() + 4 * i + j)] |= 1u << i;
+            }
+        }
+        for (auto p : positions) {
+            // Relative to an exact seed, both endpoints can move by at
+            // most k. These inner chunks therefore occur in every valid
+            // interval. Each absent 4-mer requires an edit of its own.
+            if (chunks) {
+                const int64_t start = int64_t(p) - a + k;
+                if (start < 0 || start + 4 * chunks > int64_t(text.size()))
+                    continue;
+                auto t = text.data() + start;
+                int missing = 0;
+                for (int i = 0; i < chunks; ++i)
+                    missing += !(mask[quad(t + 4 * i)] & (1u << i));
+                if (missing > k)
+                    continue;
+            }
+            length_t e = p + (b - a);
+            auto limit = std::upper_bound(startPos.begin(), startPos.end(), p);
+            if (limit == startPos.end() || *limit < e)
+                continue;
+            int left = std::min<length_t>(p - *(limit - 1), a + k);
+            int right = std::min<length_t>(*limit - e, m - b + k);
+            // Empty flanks use a valid pointer even at the first base.
+            int lo = flank<-1>(read.data() + (a ? a - 1 : 0), a,
+                               text.data() + (p ? p - 1 : 0), left, k, L);
+            if (lo > k)
+                continue;
+            int hi = flank<1>(read.data() + b, m - b, text.data() + e, right,
+                              k - lo, R);
+            if (lo + hi > k)
+                continue;
+            for (int i = hi - k; i <= k - hi; ++i) {
+                int budget = k - L[i];
+                for (int j = -budget; j <= budget; ++j) {
+                    if (R[j] <= budget)
+                        hits.push_back({p - (a + i), e + (m - b + j),
+                                        length_t(L[i] + R[j])});
+                }
+            }
+        }
+    }
+    // Merge every discovery path BEFORE excluding previously visited scores.
+    std::sort(hits.begin(), hits.end());
+    vector<TextOcc> result;
+    for (size_t i = 0; i < hits.size(); ++i) {
+        const auto& h = hits[i];
+        if (i && hits[i - 1].begin == h.begin && hits[i - 1].end == h.end)
+            continue;
+        if (h.score >= length_t(minD))
+            result.emplace_back(Range(h.begin, h.end), h.score, strand,
+                                pairStatus);
+    }
+    return result;
+}
+#endif

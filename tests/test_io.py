@@ -144,6 +144,44 @@ class MapperIO(unittest.TestCase):
             self.assertEqual(rows[0][2:4], ["ref", "161"])
             self.assertIn("NM:i:2", rows[0])
 
+    def test_interval_pairing_in_repeat(self):
+        # Three equally good starts. The middle one is the sole concordant
+        # placement when the fragment length is limited to 284..286.
+        ref = self.sequence[:60] + "ACG" * 36 + "TT" + self.sequence[60:]
+        (self.work / "repeat.fa").write_text(f">ref\n{ref}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "repeat", "-f", "repeat.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        mate = ref[248:348].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        for name, seq in [("a", ref[60:160]), ("b", mate)]:
+            read = list(seq)
+            for i in (27, 71):
+                read[i] = "A" if read[i] != "A" else "C"
+            (self.work / f"{name}.fa").write_text(f">q\n{''.join(read)}\n")
+        for low, high, starts, mapq in [(0, 500, [61, 64, 67], 2),
+                                        (284, 286, [64], 60)]:
+            for x in ("0", "1"):
+                for uniform in (False, True):
+                    env = os.environ.copy()
+                    env.pop("COLUMBA_UNIFORM_BLOCKS", None)
+                    if uniform:
+                        env["COLUMBA_UNIFORM_BLOCKS"] = "1"
+                    with self.subTest(bounds=(low, high), x=x, uniform=uniform):
+                        run = self.map_reads(
+                            "-f", "a.fa", "-F", "b.fa", "-nI", "-x", x,
+                            "-N", str(low), "-X", str(high), "-o", "pair.sam",
+                            index="repeat", env=env)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        rows = self.sam_rows("pair.sam")
+                        # MAPQ zero is reserved for the extra stratum here.
+                        best = [r for r in rows if int(r[1]) & 2 and int(r[4])]
+                        for mate in (64, 128):
+                            hits = [r for r in best if int(r[1]) & mate]
+                            actual = [(int(r[3]), int(r[7]), int(r[4])) for r in hits]
+                            expected = [(s, 249, mapq) if mate == 64 else (249, s, mapq)
+                                        for s in starts]
+                            self.assertCountEqual(actual, expected)
+                            self.assertTrue(all("NM:i:2" in r for r in hits))
+
     def test_paired_extra_strata(self):
         fragment = self.sequence[:300]
         near = list(fragment)
@@ -161,6 +199,61 @@ class MapperIO(unittest.TestCase):
                                      "-o", "pair.sam", *flags, index="frag")
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertCountEqual([row[2] for row in self.sam_rows("pair.sam")], expected)
+
+    def test_all_unpaired_interval_sets(self):
+        # Both mapped but incompatible with FR, then either mate absent.
+        # Compare each mapped mate with standalone ALL, including MAPQ.
+        a = self.sequence[200:300]
+        b = self.sequence[40:140].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        for first, second in [(a, b), (a, "N" * 100), ("N" * 100, b)]:
+            for name, seq in [("a", first), ("b", second)]:
+                (self.work / f"{name}.fa").write_text(f">q\n{seq}\n")
+            for full in (False, True):
+                env = os.environ.copy()
+                env.pop("COLUMBA_FULL_INTERVALS", None)
+                if full:
+                    env["COLUMBA_FULL_INTERVALS"] = "1"
+
+                def mapped(path, *args):
+                    run = self.map_reads("-a", "all", "-e", "2", *args,
+                                         "-o", path, env=env)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    rows = self.sam_rows(path)
+                    self.assertFalse(any(int(r[1]) & 2 for r in rows))
+                    return [r for r in rows if not int(r[1]) & 4]
+
+                def key(r):
+                    return (int(r[1]) & 16, *r[2:6],
+                            next(s for s in r if s.startswith("NM:")))
+
+                pairs = mapped("paired.sam", "-f", "a.fa", "-F", "b.fa", "-nI")
+                for name, bit in [("a", 64), ("b", 128)]:
+                    single = mapped("single.sam", "-f", name + ".fa")
+                    self.assertCountEqual([key(r) for r in single],
+                                          [key(r) for r in pairs if int(r[1]) & bit])
+                    if single:
+                        self.assertEqual(len(single), 13 if full else 1)
+
+    def test_absent_piece_bound(self):
+        # Empty exact strata, an ambiguous base, and a reverse complement.
+        seq = list(self.sequence[75:175])
+        for j in (20, 52, 86):
+            seq[j] = "A" if seq[j] != "A" else "C"
+        reads = ["".join(seq), "N" + "".join(seq[1:]), "N" * 100,
+                 "".join(seq).translate(str.maketrans("ACGT", "TGCA"))[::-1]]
+        (self.work / "lb.fa").write_text("".join(
+            f">q{i}\n{read}\n" for i, read in enumerate(reads)))
+        results = []
+        for enabled in (False, True):
+            env = os.environ.copy()
+            env.pop("COLUMBA_USE_LB", None)
+            if enabled:
+                env["COLUMBA_USE_LB"] = "1"
+            run = self.map_reads("-f", "lb.fa", "-I", "95", "-x", "1",
+                                 "-o", "lb.sam", env=env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            results.append(sorted(self.sam_rows("lb.sam")))
+        self.assertEqual(*results)
 
     def test_unpaired_sam_strands(self):
         # The reverse hit precedes the forward hit, incompatible with FR.

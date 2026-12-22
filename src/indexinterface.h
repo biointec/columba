@@ -147,18 +147,6 @@ class IndexInterface {
     void populateTable(bool verbose);
 
     // ----------------------------------------------------------------------------
-    // ROUTINES FOR ACCESSING DATA STRUCTURE
-    // ----------------------------------------------------------------------------
-
-    /**
-     * Get the start positions of the sequences
-     * @return The start positions vector
-     */
-    const std::vector<length_t>& getStartPositions() const {
-        return startPos;
-    }
-
-    // ----------------------------------------------------------------------------
     //  APPROXIMATE PATTERN MATCHING
     // ----------------------------------------------------------------------------
     /**
@@ -497,6 +485,14 @@ class IndexInterface {
     }
 
   public:
+    /**
+     * Get the start positions of the sequences
+     * @return The start positions vector
+     */
+    const std::vector<length_t>& getStartPositions() const {
+        return startPos;
+    }
+
     // ----------------------------------------------------------------------------
     // INITIALIZATION ROUTINES
     // ----------------------------------------------------------------------------
@@ -629,6 +625,15 @@ class IndexInterface {
     // ----------------------------------------------------------------------------
     // ROUTINES FOR EXACT MATCHING
     // ----------------------------------------------------------------------------
+
+#ifndef RUN_LENGTH_COMPRESSION
+    // Greedy disjoint absent substrings lower-bound the edit distance.
+    length_t absentPieceBound(const std::string& read, length_t stop) const;
+
+    // Return distinct valid spans with minimum cost in [minD, k].
+    std::vector<TextOcc> intervalMatches(const std::string& read, int k, int minD,
+                                         Counters& counters) const;
+#endif
 
     /**
      * Calculates the exact matches to the string in the index. Creates

@@ -436,6 +436,8 @@ if(NOT RUN_LENGTH_COMPRESSION)
         enable_testing()
         find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
 
+        add_executable(test_intervalpairing tests/test_intervalpairing.cpp)
+        add_test(NAME intervalpairing COMMAND test_intervalpairing)
         add_executable(test_encodedtext tests/test_encodedtext.cpp)
         add_test(NAME encodedtext COMMAND test_encodedtext)
         add_test(NAME mapper_io
