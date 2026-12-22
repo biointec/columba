@@ -823,10 +823,18 @@ void SearchStrategy::processComb(
     length_t maxDown = min(totDist - minUDist, (length_t)dVector.size() - 1);
 
     if (maxUp <= maxDown) {
-        if (!(processRead(uSeq, uStatus, uStrand, uVector, maxUp, maxDown) &&
-              processRead(dSeq, dStatus, dStrand, dVector, maxDown, maxUp)))
+        if (!processRead(uSeq, uStatus, uStrand, uVector, maxUp, maxDown))
             return;
 
+        // An exact upstream hit guarantees a downstream search through
+        // distance one for BEST + 1. Cache it now, but pair only exact hits
+        // in this round so the later per-mate budgets stay unchanged.
+        if (totDist == 0 && x == 1 && dVector.size() > 1 &&
+            !dVector[0].first && !hasShortPeriod(dSeq)) {
+            processSeq(dSeq, dStatus, dStrand, 1, dVector, counters);
+        }
+        if (!processRead(dSeq, dStatus, dStrand, dVector, maxDown, maxUp))
+            return;
     } else {
         if (!(processRead(dSeq, dStatus, dStrand, dVector, maxDown, maxUp) &&
               processRead(uSeq, uStatus, uStrand, uVector, maxUp, maxDown)))
@@ -1073,15 +1081,13 @@ vector<PairedTextOccs> SearchStrategy::matchApproxPairedEndBestPlusX(
     // reset all in-text verification matrices from previous pair
     index.resetFullReadMatrices();
 
+    // Start at zero to preserve the per-mate budgets used by the edit
+    // filter. A larger budget can merge equally good placements.
     // Each orientation search returns only its lowest occupied stratum.
     // Append it and continue above its actual score until best + x.
     const length_t limit = cutOff1 + cutOff2;
-    // As in the single-end search, still check stratum zero.
-    const bool skipExact = x == 1 && limit > 0 &&
-                           !hasShortPeriod(pair.getRead1()) &&
-                           !hasShortPeriod(pair.getRead2());
     length_t first = 0;
-    for (length_t k = skipExact ? 1 : 0;;) {
+    for (length_t k = 0;;) {
         vector<PairedTextOccs> next;
         (this->*processOriBestPtr)(pair, fw1, fw2, rc1, rc2, next, maxFragSize,
                                    minFragSize, k, first, counters);

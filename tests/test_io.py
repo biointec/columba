@@ -129,14 +129,15 @@ class MapperIO(unittest.TestCase):
     def test_best_plus_one_preserves_nearby_exact_hits(self):
         # The edit filter at budget one groups starts up to two bases
         # apart. Losing one exact hit would also inflate the primary MAPQ.
-        ref = "G" + "A" * 101 + "G" + "AC" * 51 + "G" + self.sequence
+        ref = self.sequence[:120] + "G" + "A" * 101 + "G" + "AC" * 51 + "G"
         (self.work / "period.fa").write_text(f">ref\n{ref}\n")
         subprocess.run([BUILD / "columba_build", "-r", "period", "-f", "period.fa"],
                        cwd=self.work, check=True, capture_output=True, timeout=30)
         mate = self.sequence[20:120].translate(str.maketrans("ACGT", "TGCA"))[::-1]
         (self.work / "period_mate.fa").write_text(f">q\n{mate}\n")
-        paired = ["-F", "period_mate.fa", "-nI"]
-        for seq, starts in [("A" * 100, [2, 3]), ("AC" * 50, [104, 106])]:
+        # Put the repeat downstream of an exact mate to exercise the guard.
+        paired = ["-F", "period_mate.fa", "-nI", "-O", "rf"]
+        for seq, starts in [("A" * 100, [122, 123]), ("AC" * 50, [224, 226])]:
             (self.work / "period_read.fa").write_text(f">q\n{seq}\n")
             for x, flags in [(0, []), (1, []), (2, []), (1, paired)]:
                 with self.subTest(seq=seq, x=x, flags=flags):
@@ -165,6 +166,28 @@ class MapperIO(unittest.TestCase):
             rows = self.sam_rows("a.sam")
             self.assertEqual(rows[0][2:4], ["ref", "161"])
             self.assertIn("NM:i:2", rows[0])
+
+    def test_paired_best_plus_one_preserves_tied_pairs(self):
+        # Both mates need two edits. Searching the first through three
+        # edits would merge the two best placements six bases apart.
+        ref = self.sequence[:60] + "ACG" * 36 + "TT" + self.sequence[60:]
+        (self.work / "repeat.fa").write_text(f">ref\n{ref}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "repeat", "-f", "repeat.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        mate = ref[248:348].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        for name, seq in [("a", ref[60:160]), ("b", mate)]:
+            read = list(seq)
+            for i in (27, 71):
+                read[i] = "A" if read[i] != "A" else "C"
+            (self.work / f"{name}.fa").write_text(f">q\n{''.join(read)}\n")
+        run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-nI", "-x", "1",
+                             "-o", "pair.sam", index="repeat")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        best = [r for r in self.sam_rows("pair.sam")
+                if int(r[1]) & 64 and "NM:i:2" in r]
+        self.assertCountEqual([(r[3], r[7]) for r in best],
+                              [("61", "249"), ("67", "249")])
+        self.assertEqual(best[0][4], "3")
 
     def test_paired_extra_strata(self):
         fragment = self.sequence[:300]
