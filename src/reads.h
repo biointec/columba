@@ -41,8 +41,8 @@ class Read {
      * and replacing all non-ACGT characters with N.
      */
     void cleanUpRecord() {
-        // Remove everything after the first space in seqID, if space exists
-        size_t spacePos = seqID.find(' ');
+        // Drop the optional description before writing a SAM column.
+        size_t spacePos = seqID.find_first_of(" \t");
         if (spacePos != std::string::npos) {
             seqID.erase(spacePos);
         }

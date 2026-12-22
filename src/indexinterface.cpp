@@ -20,10 +20,12 @@
 #include "indexinterface.h"
 #include "definitions.h"
 #include "indexhelpers.h"
+#include "indexio.h"
 #include "logger.h"
 
 #include "search.h" // for Search
 
+#include <algorithm>
 #include <assert.h>                 // for assert
 #include <cstdint>                  // for uint16_t
 #include <fmt/format.h>             // for fmt::to_string
@@ -81,7 +83,8 @@ void IndexInterface::readMetaAndCounts(const string& baseFile, bool verbose) {
     if (ifs) {
         // Read the build tag
         length_t tag;
-        ifs >> tag;
+        if (!(ifs >> tag))
+            throw runtime_error("Invalid build tag in " + baseFile + ".meta");
         if (tag < COLUMBA_BUILD_INDEX_TAG) {
             logger.logWarning(
                 "The index was built with an older version of columba_build. "
@@ -93,7 +96,8 @@ void IndexInterface::readMetaAndCounts(const string& baseFile, bool verbose) {
         }
         // read the compiled info
         size_t build_length_t_size;
-        ifs >> build_length_t_size;
+        if (!(ifs >> build_length_t_size))
+            throw runtime_error("Invalid position size in " + baseFile + ".meta");
         if (build_length_t_size != sizeof(length_t)) {
             size_t thisSize = sizeof(length_t) * 8;
             build_length_t_size *= 8;
@@ -109,7 +113,8 @@ void IndexInterface::readMetaAndCounts(const string& baseFile, bool verbose) {
 
         // read the flavor
         string flavour;
-        ifs >> flavour;
+        if (!(ifs >> flavour))
+            throw runtime_error("Invalid flavour in " + baseFile + ".meta");
         if (flavour != COLUMBA_FLAVOUR) {
             throw runtime_error(
                 "The index was built with a different flavor of Columba. "
@@ -140,10 +145,16 @@ void IndexInterface::readMetaAndCounts(const string& baseFile, bool verbose) {
         throw runtime_error("Cannot open file: " + baseFile + ".cct");
     }
 
+    if (charCounts.size() != 256 || charCounts['$'] != 1)
+        throw runtime_error("Invalid character counts in " + baseFile + ".cct");
+
     length_t cumCount = 0; // Cumulative character counts
     for (size_t i = 0; i < charCounts.size(); i++) {
         if (charCounts[i] == 0)
             continue;
+        if (counts.size() >= ALPHABET ||
+            charCounts[i] > numeric_limits<length_t>::max() - cumCount)
+            throw runtime_error("Invalid character counts in " + baseFile + ".cct");
         counts.push_back(cumCount);
         cumCount += charCounts[i];
     }
@@ -165,6 +176,12 @@ void IndexInterface::readSequenceNamesAndPositions(const string& baseFN,
                             "reference index outdated?");
     }
 
+    if (startPos.size() < 2 || startPos.front() != 0 ||
+        startPos.back() != textLength - 1 ||
+        adjacent_find(startPos.begin(), startPos.end(),
+                      greater_equal<length_t>()) != startPos.end())
+        throw runtime_error("Invalid sequence positions in " + baseFile + ".pos");
+
     if (verbose) {
         ss << "Reading " << baseFile << ".sna...";
         logger.logInfo(ss);
@@ -183,7 +200,7 @@ void IndexInterface::readSequenceNamesAndPositions(const string& baseFN,
         for (size_t i = 1; i < startPos.size(); ++i) {
             size_t len;
             if (!ifs.read(reinterpret_cast<char*>(&len), sizeof(len)) ||
-                len > remaining - sizeof(len)) {
+                !len || len > remaining - sizeof(len)) {
                 throw runtime_error("Invalid name length in " + baseFile + ".sna");
             }
             seqNames.emplace_back(len, ' ');
@@ -207,7 +224,32 @@ void IndexInterface::readSequenceNamesAndPositions(const string& baseFN,
             throw runtime_error("Cannot open file: " + baseFile +
                                 ".fsid\nIs the reference index outdated?");
         }
+        if (firstSeqIDPerFile.empty() || firstSeqIDPerFile.front() != 0 ||
+            firstSeqIDPerFile.back() >= seqNames.size() ||
+            adjacent_find(firstSeqIDPerFile.begin(), firstSeqIDPerFile.end(),
+                          greater_equal<length_t>()) != firstSeqIDPerFile.end())
+            throw runtime_error("Invalid file boundaries in " + baseFile + ".fsid");
     }
+}
+
+string IndexInterface::readSamHeader() const {
+    const string path = baseFile + ".headerSN.bin";
+    ifstream input(path, ios::binary);
+    if (!input)
+        throw runtime_error("Unable to open the header file " + path);
+
+    string header, line;
+    for (size_t i = 0; i < seqNames.size(); ++i) {
+        const auto length = startPos[i + 1] - startPos[i];
+        if (!getline(input, line) || input.eof() ||
+            line != "@SQ\tSN:" + seqNames[i] + "\tLN:" + to_string(length))
+            throw runtime_error("Incomplete or inconsistent SAM header in " + path);
+        header += line;
+        header += '\n';
+    }
+    if (!completeIndexFile(input))
+        throw runtime_error("Unexpected data in " + path);
+    return header;
 }
 
 bool IndexInterface::readArray(const string& filename,

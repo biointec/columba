@@ -1,6 +1,7 @@
 #ifndef SUFFIXARRAY_H
 #define SUFFIXARRAY_H
 
+#include "../indexio.h"
 #include "../bitvec.h"
 #include "../definitions.h"
 #include "../logger.h"
@@ -55,12 +56,19 @@ class SparseSuffixArray {
      * @brief Reads the suffix array from a file using memory mapping.
      * @param name The name of the file to read from.
      */
-    void readArrayWithMemoryMapping(const std::string& name) {
+    void readArrayWithMemoryMapping(const std::string& name, size_t expectedBytes) {
 #ifdef _WIN32
         hFile = CreateFile(name.c_str(), GENERIC_READ, 0, NULL, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, NULL);
         if (hFile == INVALID_HANDLE_VALUE) {
             throw std::runtime_error("Cannot open file: " + name);
+        }
+
+        LARGE_INTEGER fileSize;
+        if (!GetFileSizeEx(hFile, &fileSize) ||
+            fileSize.QuadPart != static_cast<LONGLONG>(expectedBytes)) {
+            CloseHandle(hFile);
+            throw std::runtime_error("Invalid suffix array size: " + name);
         }
 
         hMapFile = CreateFileMapping(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
@@ -76,14 +84,6 @@ class SparseSuffixArray {
             throw std::runtime_error("Cannot map view of file: " + name);
         }
 
-        LARGE_INTEGER fileSize;
-        if (!GetFileSizeEx(hFile, &fileSize)) {
-            UnmapViewOfFile(mappedData);
-            CloseHandle(hMapFile);
-            CloseHandle(hFile);
-            throw std::runtime_error("Cannot get file size: " + name);
-        }
-
         mappedSize = fileSize.QuadPart / sizeof(length_t);
 #else
         fd = open(name.c_str(), O_RDONLY);
@@ -96,13 +96,9 @@ class SparseSuffixArray {
         }
 
         off_t fileSize = lseek(fd, 0, SEEK_END);
-        if (fileSize == -1) {
+        if (fileSize < 0 || static_cast<size_t>(fileSize) != expectedBytes) {
             close(fd);
-#ifdef DEVELOPER_MODE
-            throw std::runtime_error("Cannot get file size: " + name);
-#else
-            throw std::runtime_error("Problem reading file: " + name);
-#endif
+            throw std::runtime_error("Invalid suffix array size: " + name);
         }
 
         mappedData =
@@ -173,7 +169,8 @@ class SparseSuffixArray {
      * @param basename The base name of the file to read.
      * @param sparseNess The sparsity factor to use.
      */
-    SparseSuffixArray(const std::string& basename, const length_t sparseNess)
+    SparseSuffixArray(const std::string& basename, length_t sparseNess,
+                      size_t textLength)
         : sparseNessFactor(sparseNess) {
 
         using namespace std;
@@ -191,7 +188,8 @@ class SparseSuffixArray {
                     ". Did you set an incorrect suffix array sparseness "
                     "factor using the -s flag or move your index files?");
             }
-            bitvector.read(ifs);
+            if (!bitvector.read(ifs, textLength) || !completeIndexFile(ifs))
+                throw std::runtime_error("Invalid suffix array bitvector: " + name);
         }
         {
             ss << "Reading "
@@ -199,7 +197,9 @@ class SparseSuffixArray {
             logger.logInfo(ss);
             auto name = basename + ".sa." + std::to_string(sparseNessFactor);
 
-            readArrayWithMemoryMapping(name);
+            // The samples contain every multiple of the factor, including 0.
+            const size_t samples = (textLength - 1) / sparseNessFactor + 1;
+            readArrayWithMemoryMapping(name, samples * sizeof(length_t));
         }
     }
 
@@ -227,19 +227,16 @@ class SparseSuffixArray {
      * @param basename The base name of the files to write.
      */
     void write(const std::string& basename) const {
-        {
-            std::ofstream ofs(basename + ".sa.bv." +
-                                  std::to_string(sparseNessFactor),
-                              std::ios::binary);
-            bitvector.write(ofs);
-        }
-        {
-            std::ofstream ofs(basename + ".sa." +
-                                  std::to_string(sparseNessFactor),
-                              std::ios::binary);
-            ofs.write((char*)sparseSA.data(),
-                      sparseSA.size() * sizeof(length_t));
-        }
+        const auto factor = std::to_string(sparseNessFactor);
+        const auto bvName = basename + ".sa.bv." + factor;
+        std::ofstream bvFile(bvName, std::ios::binary);
+        bitvector.write(bvFile);
+        closeIndexFile(bvFile, bvName);
+
+        const auto saName = basename + ".sa." + factor;
+        std::ofstream saFile(saName, std::ios::binary);
+        saFile.write((char*)sparseSA.data(), sparseSA.size() * sizeof(length_t));
+        closeIndexFile(saFile, saName);
     }
 
     length_t inline getFactor() const {

@@ -34,13 +34,42 @@ class MapperIO(unittest.TestCase):
         original = path.read_bytes()
         (self.work / "query.fa").write_text(f">one\n{self.sequence[:50]}\n")
         try:
-            for data in (original[:1], original[:-1]):
+            # A missing newline alone is valid in the text metadata.
+            truncated = original.rsplit(b"\n", 2)[0] if suffix == ".meta" else original[:-1]
+            for data in (original[:1], truncated):
                 path.write_bytes(data)
                 run = self.map_reads("-f", "query.fa", "-o", "query.sam")
                 self.assertGreater(run.returncode, 0)
                 self.assertIn(path.name.encode(), run.stdout + run.stderr)
         finally:
             path.write_bytes(original)
+
+    def test_omitted_cigar(self):
+        # A non-exact hit used to leave an empty SAM field and XA component.
+        seq = self.sequence
+        (self.work / "two.fa").write_text(f">r1\n{seq}\n>r2\n{seq}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "dup", "-f", "two.fa"],
+                       cwd=self.work, check=True, stdout=subprocess.PIPE, timeout=30)
+        replacement = "C" if seq[85] == "A" else "A"
+        first = seq[40:85] + replacement + seq[86:140]
+        second = seq[210:310].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "a.fa").write_text(f">one\n{first}\n")
+        (self.work / "b.fa").write_text(f">one\n{second}\n")
+        for options, count in [((), 2), (("-XA",), 1), (("-F", "b.fa", "-nI"), 4)]:
+            with self.subTest(options=options):
+                run = self.map_reads("-f", "a.fa", "-nC", *options,
+                                     "-o", "noc.sam", index="dup")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                rows = [line.split("\t") for line in
+                        (self.work / "noc.sam").read_text().splitlines()
+                        if not line.startswith("@")]
+                self.assertEqual(len(rows), count)
+                self.assertTrue(all(not int(row[1]) & 4 and row[5] == "*"
+                                    for row in rows))
+                self.assertIn("NM:i:1", rows[0])
+                if "-XA" in options:
+                    self.assertTrue(any(tag.startswith("XA:Z:") and ",*,1;" in tag
+                                        for tag in rows[0]))
 
     def test_truncated_reference(self):
         self.check_truncated_index(".txt.bin")
@@ -81,6 +110,176 @@ class MapperIO(unittest.TestCase):
                 self.assertIn(f"\none\t0\tref\t{start + 1}\t", sam)
                 self.assertIn("\tNM:i:1\t", sam)
 
+    def test_best_plus_x_includes_exact_and_respects_identity(self):
+        seq = self.sequence[:100]
+        near = seq[:45] + ("A" if seq[45] != "A" else "C") + seq[46:]
+        (self.work / "strata.fa").write_text(f">exact\n{seq}\n>near\n{near}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "strata", "-f", "strata.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        (self.work / "exact.fa").write_text(f">q\n{seq}\n")
+        for identity, expected in [(100, {"exact"}), (95, {"exact", "near"})]:
+            for metric in ("edit", "hamming"):
+                run = self.map_reads("-f", "exact.fa", "-m", metric, "-x", "1",
+                                     "-I", str(identity), "-o", "exact.sam", index="strata")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                rows = self.sam_rows("exact.sam")
+                self.assertEqual({row[2] for row in rows}, expected)
+                self.assertIn("NM:i:0", rows[0])
+
+    def sam_rows(self, name):
+        return [line.split("\t") for line in (self.work / name).read_text().splitlines()
+                if not line.startswith("@")]
+
+    def test_cached_intermediate_stratum(self):
+        # The first mate has distance 2, between the search bounds 1 and 3.
+        seq = list(self.sequence[160:260])
+        for i in (27, 76):
+            seq[i] = "A" if seq[i] != "A" else "C"
+        (self.work / "a.fa").write_text(">q\n" + "".join(seq) + "\n")
+        (self.work / "b.fa").write_text(">q\n" + "N" * 100 + "\n")
+        for flags in ([], ["-nI"]):
+            run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-o", "a.sam", *flags)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = self.sam_rows("a.sam")
+            self.assertEqual(rows[0][2:4], ["ref", "161"])
+            self.assertIn("NM:i:2", rows[0])
+
+    def test_paired_extra_strata(self):
+        fragment = self.sequence[:300]
+        near = list(fragment)
+        near[35] = "A" if near[35] != "A" else "C"
+        (self.work / "fragments.fa").write_text(
+            f">exact\n{fragment}\n>near\n{''.join(near)}\n")
+        subprocess.run([BUILD / "columba_build", "-r", "frag", "-f", "fragments.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+        mate = fragment[-100:].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "a.fa").write_text(f">q\n{fragment[:100]}\n")
+        (self.work / "b.fa").write_text(f">q\n{mate}\n")
+        for flags in ([], ["-nI"]):
+            for x, expected in [(0, ["exact"] * 2), (1, ["exact"] * 2 + ["near"] * 2)]:
+                run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-x", str(x),
+                                     "-o", "pair.sam", *flags, index="frag")
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertCountEqual([row[2] for row in self.sam_rows("pair.sam")], expected)
+
+    def test_unpaired_sam_strands(self):
+        # The reverse hit precedes the forward hit, incompatible with FR.
+        reverse = self.sequence[:100].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+        (self.work / "a.fa").write_text(f">q\n{self.sequence[200:300]}\n")
+        (self.work / "b.fa").write_text(f">q\n{reverse}\n")
+        for flags in ([], ["-a", "all"]):
+            run = self.map_reads("-f", "a.fa", "-F", "b.fa", "-nI",
+                                 "-o", "strands.sam", *flags)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            first, second = self.sam_rows("strands.sam")
+            self.assertEqual([int(first[1]), int(second[1])], [1 | 64 | 32, 1 | 128 | 16])
+            self.assertEqual(second[9], self.sequence[:100])
+
+    def test_paired_input_validation(self):
+        def record(name):
+            return f"@{name}\tmetadata\n{self.sequence[:50]}\n+\n{'I' * 50}\n"
+
+        first, second = self.work / "first.fq", self.work / "second.fq"
+        first.write_text(record("r/1"))
+        second.write_text(record("r/2").rstrip())
+        args = ("-f", first, "-F", second, "-o", "pair.sam", "-R", "-nI")
+        run = self.map_reads(*args)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([r[0] for r in self.sam_rows("pair.sam")], ["r", "r"])
+
+        # 32 pairs fill exactly one block with a single worker. A missing
+        # final newline must not hide an extra record in the second file.
+        block = record("q") * 32
+        for a, b in [(block.rstrip(), block + record("z")),
+                     (block + record("z"), block),
+                     (record("a"), record("b"))]:
+            first.write_text(a)
+            second.write_text(b)
+            prior = self.work / "pair.sam"
+            prior.write_text("prior")
+            run = self.map_reads(*args)
+            self.assertGreater(run.returncode, 0)
+            self.assertEqual(prior.read_text(), "prior")
+
+    def test_invalid_plain_input_preserves_output(self):
+        (self.work / "dir.fq").mkdir()
+        (self.work / "empty.fa").write_text(f">empty\n>ok\n{self.sequence[:50]}\n")
+        (self.work / "space.fq").write_text("@ok\nA C\n+\nIII\n")
+        for reads in ["dir.fq", "empty.fa", "space.fq"]:
+            prior = self.work / "plain.sam"
+            prior.write_text("prior")
+            run = self.map_reads("-f", reads, "-o", prior)
+            self.assertGreater(run.returncode, 0)
+            self.assertIn(reads.encode(), run.stdout + run.stderr)
+            self.assertEqual(prior.read_text(), "prior")
+
+    def test_missing_parent_does_not_redirect_output(self):
+        prior = self.work / "local.sam"
+        prior.write_text("prior")
+        run = self.map_reads("-f", "ref.fa", "-o", "missing/local.sam")
+        self.assertGreater(run.returncode, 0)
+        self.assertEqual(prior.read_text(), "prior")
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX links")
+    def test_output_must_not_alias_reads(self):
+        reads = self.work / "input.fa"
+        original = f">q\n{self.sequence[:50]}\n"
+        reads.write_text(original)
+        (self.work / "alias.sam").symlink_to(reads.name)
+        os.link(reads, self.work / "alias.log")
+        for args in [("-o", "alias.sam"), ("-l", "alias.log")]:
+            run = self.map_reads("-f", reads, *args)
+            self.assertGreater(run.returncode, 0)
+            self.assertEqual(reads.read_text(), original)
+
+    @unittest.skipUnless(hasattr(signal, "SIGXFSZ"), "requires POSIX file limits")
+    def test_index_write_failure(self):
+        import resource
+
+        def limit_output():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+        run = subprocess.run([BUILD / "columba_build", "-r", "limited", "-f", "ref.fa"],
+                             cwd=self.work, capture_output=True, timeout=10,
+                             preexec_fn=limit_output)
+        self.assertGreater(run.returncode, 0)
+        self.assertIn(b"limited.txt.bin", run.stdout + run.stderr)
+        self.assertNotIn(b"completed successfully", run.stdout)
+
+    def test_invalid_reference_records(self):
+        for contents in ("", ">empty\n>ok\nACGT\n", ">ok\nACGT\n>empty\n", ">\nACGT\n"):
+            (self.work / "emptyref.fa").write_text(contents)
+            run = subprocess.run([BUILD / "columba_build", "-r", "invalid", "-f", "emptyref.fa"],
+                                 cwd=self.work, capture_output=True, timeout=10)
+            self.assertGreater(run.returncode, 0)
+            self.assertIn(b"emptyref.fa", run.stdout + run.stderr)
+
+    def test_incomplete_index_components(self):
+        for suffix in (".bwt", ".brt", ".rev.brt", ".sa.4", ".sa.bv.4",
+                       ".headerSN.bin", ".cct", ".pos", ".fsid", ".meta"):
+            with self.subTest(suffix=suffix):
+                self.check_truncated_index(suffix)
+
+    def test_inconsistent_index_metadata(self):
+        for suffix, offset in [(".bwt", 8), (".sa.bv.4", 0), (".brt", 8),
+                               (".pos", 0), (".headerSN.bin", 7)]:
+            with self.subTest(suffix=suffix):
+                path = self.work / ("ref" + suffix)
+                original = path.read_bytes()
+                changed = bytearray(original)
+                changed[offset] ^= 1
+                try:
+                    path.write_bytes(changed)
+                    prior = self.work / "prior.sam"
+                    prior.write_bytes(b"previous")
+                    run = self.map_reads("-f", "ref.fa", "-o", prior)
+                    self.assertGreater(run.returncode, 0)
+                    self.assertIn(path.name.encode(), run.stdout + run.stderr)
+                    self.assertEqual(prior.read_bytes(), b"previous")
+                finally:
+                    path.write_bytes(original)
+
     def test_ordered_shutdown(self):
         # More workers than chunks can leave the writer waiting between
         # successive end markers. Exercise several possible schedules.
@@ -89,6 +288,34 @@ class MapperIO(unittest.TestCase):
             run = self.map_reads("-f", "tiny.fa", "-R", "-t", "8", "-o", "tiny.sam")
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn(b"\none\t", (self.work / "tiny.sam").read_bytes())
+
+    def test_one_unambiguous_pair_has_finite_bounds(self):
+        for mate, start in enumerate((0, 100)):
+            (self.work / f"one{mate}.fa").write_text(
+                f">pair\n{self.sequence[start:start + 50]}\n")
+        run = self.map_reads("-f", "one0.fa", "-F", "one1.fa", "-o", "one.sam")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        log = run.stdout + run.stderr
+        self.assertIn(b"Standard deviation of detected fragment size: 0\n", log)
+        self.assertIn(b"Max fragment size: 150\n", log)
+        self.assertIn(b"Min fragment size: 150\n", log)
+
+    def test_inference_uses_first_750_unambiguous_pairs(self):
+        # The sample ends inside a chunk. Extra pairs in flight have a
+        # different fragment size and must not affect the inferred bounds.
+        for mate in (0, 1):
+            with (self.work / f"infer{mate}.fa").open("w") as reads:
+                for i in range(1500):
+                    start = i % 200 + mate * (100 if i < 750 else 200)
+                    reads.write(f">p{i}\n{self.sequence[start:start + 50]}\n")
+        for threads in ("1", "6"):
+            run = self.map_reads("-f", "infer0.fa", "-F", "infer1.fa",
+                                 "-R", "-t", threads, "-I", "100", "-o", "infer.sam")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            for bound in (b"Min", b"Max"):
+                self.assertIn(bound + b" fragment size: 150\n", run.stdout + run.stderr)
+            rows = (self.work / "infer.sam").read_text().splitlines()
+            self.assertEqual(sum(not line.startswith("@") for line in rows), 3000)
 
     def test_ordered_pairs_after_inference(self):
         names = [f"r{i}" for i in range(6000)]

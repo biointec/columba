@@ -21,6 +21,7 @@
 #include "alphabet.h"    // for Alphabet
 #include "bitvec.h"      // for Bitvec, Bitref
 #include "definitions.h" // for length_t, COLUMBA_BUILD_INDEX_TAG, COLUMBA_...
+#include "indexio.h"
 #include "logger.h"      // for Logger, logger
 #include "seqfile.h"     // for FileType, SeqFile
 #include "util.h"        // for fileExists..
@@ -206,7 +207,10 @@ void concatenateAndTransform(const std::string& fastaFile,
 
         if (line[0] == '>') { // Sequence name line
 
-            // Process the previous sequence
+            if (sequenceName && sequence.empty())
+                throw runtime_error("Empty FASTA sequence in " + fastaFile);
+            if (!sequenceName && !sequence.empty())
+                throw runtime_error("Sequence before first header in " + fastaFile);
             if (!sequence.empty()) {
                 // Process the previous sequence
                 for (char& c : sequence) {
@@ -223,8 +227,9 @@ void concatenateAndTransform(const std::string& fastaFile,
                 sequence.clear();  // Clear the sequence for the next one
             }
             std::string description = line.substr(1);
-            // get the sequence name (before the first space)
-            std::string name = description.substr(0, description.find(' '));
+            const auto name = description.substr(0, description.find_first_of(" \t"));
+            if (name.empty())
+                throw runtime_error("Empty FASTA name in " + fastaFile);
 
             // Check if the sequence name is already present
             if (std::find(seqNames.begin(), seqNames.end(), name) !=
@@ -241,6 +246,9 @@ void concatenateAndTransform(const std::string& fastaFile,
             sequence += line;
         }
     }
+
+    if (sequence.empty())
+        throw runtime_error("Empty FASTA sequence in " + fastaFile);
 
     // Process the last sequence in the file
     for (char& c : sequence) {
@@ -341,7 +349,7 @@ void createAndWriteHeaderInfo(const string& baseFN,
         headerStream << "@SQ\tSN:" << seqNames[i]
                      << "\tLN:" << positions[i + 1] - positions[i] << "\n";
     }
-    headerStream.close();
+    closeIndexFile(headerStream, baseFN + ".headerSN.bin");
 }
 
 /**
@@ -359,7 +367,7 @@ void writePositionsAndSequenceNames(const string& baseFN,
     // Write the positions to disk
     std::ofstream ofs2(baseFN + ".pos", ios::binary);
     ofs2.write((char*)positions.data(), positions.size() * sizeof(length_t));
-    ofs2.close();
+    closeIndexFile(ofs2, baseFN + ".pos");
 
     // Write the sequence names to disk
     std::ofstream ofs3(baseFN + ".sna", std::ios::binary);
@@ -368,13 +376,13 @@ void writePositionsAndSequenceNames(const string& baseFN,
         ofs3.write(reinterpret_cast<const char*>(&len), sizeof(len));
         ofs3.write(str.c_str(), len);
     }
-    ofs3.close();
+    closeIndexFile(ofs3, baseFN + ".sna");
 
     // Write the first sequence ID per file to disk
     std::ofstream ofs4(baseFN + ".fsid", ios::binary);
     ofs4.write((char*)firstSeqIDPerFile.data(),
                firstSeqIDPerFile.size() * sizeof(length_t));
-    ofs4.close();
+    closeIndexFile(ofs4, baseFN + ".fsid");
 }
 
 /**
@@ -424,7 +432,7 @@ void countChars(const string& T, vector<length_t>& charCounts) {
 void writeCharCounts(const string& baseFN, const vector<length_t>& charCounts) {
     ofstream ofs(baseFN + ".cct", ios::binary);
     ofs.write((char*)charCounts.data(), charCounts.size() * sizeof(length_t));
-    ofs.close();
+    closeIndexFile(ofs, baseFN + ".cct");
     logger.logInfo("Wrote file " + baseFN + ".cct");
 }
 
@@ -582,17 +590,13 @@ void createRevBWT(const string& baseFN, const string& T,
  */
 void writeStringToBinaryFile(const std::string& name, const std::string& str) {
     std::ofstream outFile(name, std::ios::binary);
-    if (!outFile) {
-        std::cerr << "Error opening file for writing: " << name << std::endl;
-        return;
-    }
 
     // First, write the size of the string
     length_t size = str.size();
     outFile.write(reinterpret_cast<const char*>(&size), sizeof(size));
     // Then, write the string data itself
     outFile.write(str.c_str(), size);
-    outFile.close();
+    closeIndexFile(outFile, name);
 }
 
 /**
@@ -686,7 +690,7 @@ void writeMetaInfo(const string& baseFN) {
     metaFile << sizeof(length_t) << endl;
     // Write the flavour of Columba
     metaFile << COLUMBA_FLAVOUR << endl;
-    metaFile.close();
+    closeIndexFile(metaFile, baseFN + ".meta");
 }
 
 /**

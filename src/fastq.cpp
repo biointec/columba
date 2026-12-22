@@ -46,7 +46,7 @@ bool SequenceRecord::readFromFileFASTQ(SeqFile& inputFile) {
     if (!inputFile.good())
         return false;
     // read sequence identifier
-    char c = inputFile.peekCharacter();
+    int c = inputFile.peekCharacter();
 
     while (c == '\n' || c == '\r') {
         // go to the next line
@@ -73,7 +73,8 @@ bool SequenceRecord::readFromFileFASTQ(SeqFile& inputFile) {
     inputFile.getLine(qual);
 
     if (seqID.size() < 2 || seqID[1] == ' ' || seqID[1] == '\t' ||
-        read.empty() || separator.empty() || separator.front() != '+' ||
+        read.empty() || read.find_first_of(" \t\r\v\f") != string::npos ||
+        separator.empty() || separator.front() != '+' ||
         qual.size() != read.size() ||
         any_of(qual.begin(), qual.end(),
                [](char q) { return q < '!' || q > '~'; })) {
@@ -102,7 +103,7 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
     if (!inputFile.good())
         return false;
     // read sequence identifier
-    char c = inputFile.peekCharacter();
+    int c = inputFile.peekCharacter();
 
     while (c == '\n' || c == '\r') {
         // go to the next line
@@ -114,6 +115,8 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
         }
     }
 
+    if (c == EOF)
+        return false;
     if (c != '>')
         throw ios::failure("File " + inputFile.getFileName() +
                            " doesn't appear to be in Fasta format");
@@ -131,11 +134,16 @@ bool SequenceRecord::readFromFileFASTA(SeqFile& inputFile) {
         read += line;
     }
 
+    if (seqID.size() < 2 || seqID[1] == ' ' || seqID[1] == '\t' ||
+        read.empty() || read.find_first_of(" \t\r\v\f") != string::npos)
+        throw ios::failure("Invalid FASTA record " + seqID + " in " +
+                           inputFile.getFileName());
+
     this->qual = "*";
     cleanUpRecord();
     ReadBundle::makeReverseComplement();
 
-    return !read.empty();
+    return true;
 }
 
 void SequenceRecord::writeToFileFASTA(SeqFile& inputFile) const {
@@ -185,18 +193,18 @@ void ReadBlock::readFromFile(SeqFile& file1, SeqFile& file2,
     while (thisBlockSize < targetBlockSize) {
         bool flag1 = recordA.readFromFile(file1);
         bool flag2 = recordB.readFromFile(file2);
-        if (!flag1 || !flag2)
+        if (flag1 != flag2)
+            throw runtime_error("Different numbers of reads in " +
+                                file1.getFileName() + " and " + file2.getFileName());
+        if (!flag1)
             break;
 
+        recordA.matchMateName(recordB);
         this->push_back(recordA);
         this->push_back(recordB);
         thisBlockSize += 1;
         thisBlockSize += 1;
     }
-
-    if (file1.good() != file2.good())
-        logger.logWarning(
-            "paired-end FastQ files contain different  number of reads\n");
 }
 
 void ReadBlock::readFromFile(SeqFile& file, size_t targetBlockSize, bool fastq,
@@ -294,7 +302,9 @@ void Reader::readerThread() {
         size_t checkPoint = 8;
         size_t blockCounter = 0;
 
-        while (file1.good()) {
+        // At a block boundary a final line without LF may already set EOF
+        // on file1. Still check whether file2 has another record.
+        while (true) {
             // A) wait until an input block is available
             unique_lock<mutex> inputLock(inputMutex);
             inputReady.wait(inputLock, [this] {
@@ -460,12 +470,13 @@ void Reader::joinReaderThread() {
 // OUTPUT WRITER
 // ============================================================================
 
-OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
+OutputWriter::OutputWriter(const string& writeFile, string header,
                            const string& commandLineParameters,
                            const SequencingMode& sequencingMode, bool reorder)
     : writeFile(writeFile), destination(writeFile),
       fileType(getOutputFileType(writeFile)),
-      reorder(reorder), commandLineParameters(commandLineParameters),
+      reorder(reorder), header(std::move(header)),
+      commandLineParameters(commandLineParameters),
       sMode(sequencingMode), lastLogTime(chrono::high_resolution_clock::now()),
       startTime(chrono::high_resolution_clock::now()) {
 
@@ -474,12 +485,6 @@ OutputWriter::OutputWriter(const string& writeFile, const string& headerFile,
                      "\"\nExpected one of the following extensions: "
                      ".sam, .sam.gz, .rhs or .rhs.gz\n";
         throw runtime_error(msg);
-    }
-
-    if (fileType == SAM || fileType == SAM_GZ) {
-        header.open(headerFile, ios::binary);
-        if (!header)
-            throw runtime_error("Unable to open the header file " + headerFile);
     }
 }
 
@@ -586,13 +591,7 @@ void OutputWriter::writerThread() {
         writeSeq.writeLine("@PG\tID:Columba" + getVersionString() +
                            "\tPN:Columba\tCL:" + commandLineParameters + "\n");
 
-        string line;
-        while (getline(header, line)) {
-            writeSeq.writeLine(line + "\n");
-        }
-        if (header.bad())
-            throw runtime_error("Failed to read SAM header");
-        header.close();
+        writeSeq.writeLine(header);
     } else {
         if (sMode == SINGLE_END) {
             writeSeq.writeLine("ReadID\tHits\n");

@@ -115,6 +115,7 @@ std::ostream& operator<<(std::ostream& out, const FileType& fileType) {
 
 void RegularReadFileHandler::open(const string& filename, ReadFileMode mode) {
     this->mode = mode;
+    this->filename = filename;
     if (mode == READ)
         fh = fopen(filename.c_str(), "r");
     else
@@ -137,8 +138,9 @@ void RegularReadFileHandler::reset() {
 void RegularReadFileHandler::close() {
     const int result = fclose(fh);
     fh = nullptr;
-    if (mode == WRITE && result != 0)
-        throw runtime_error("Failed to close output");
+    if (result != 0)
+        throw runtime_error(mode == WRITE ? "Failed to close output"
+                                          : "Failed to close input " + filename);
 }
 
 // ============================================================================
@@ -200,6 +202,32 @@ SeqFile::SeqFile(bool gzipped) : rfHandler(NULL) {
         rfHandler = new GZipReadFileHandler();
     else
         rfHandler = new RegularReadFileHandler();
+#endif
+}
+
+bool sameFile(const string& a, const string& b) {
+    if (a.empty() || b.empty())
+        return false;
+    if (a == b)
+        return true;
+#ifdef _WIN32
+    auto identify = [](const string& path, BY_HANDLE_FILE_INFORMATION& info) {
+        HANDLE file = CreateFileA(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                  FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return false;
+        const bool ok = GetFileInformationByHandle(file, &info);
+        CloseHandle(file);
+        return ok;
+    };
+    BY_HANDLE_FILE_INFORMATION x, y;
+    return identify(a, x) && identify(b, y) &&
+           x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+           x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+#else
+    struct stat x, y;
+    return stat(a.c_str(), &x) == 0 && stat(b.c_str(), &y) == 0 &&
+           x.st_dev == y.st_dev && x.st_ino == y.st_ino;
 #endif
 }
 

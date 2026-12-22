@@ -20,3 +20,18 @@ The C++ test checks packed text at word boundaries. The Python suite builds
 small synthetic indexes in a temporary directory and tests the mapper and
 index builder. Use `ctest -V` in the build directory to see individual test
 names and skips. The tests use no external datasets or timing thresholds.
+
+## Optional chromosome 19 checks
+
+Download and extract the [example dataset](../example/README.md) locally.
+Pass the directory containing both `reference_files` and `read_files` as the
+second argument.
+
+```sh
+python3 tests/check_example.py build-tests /path/to/extracted/example
+```
+
+This builds a temporary index of both haplotypes, compares exact hits with
+and without an extra stratum on the first 10,000 R1 reads, and checks two
+specific pairs for missed alignments and incorrect SAM flags. It uses only
+the Python standard library. CTest runs independently of the download.
