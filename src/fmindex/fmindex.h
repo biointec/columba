@@ -249,7 +249,6 @@ class FMIndex : public IndexInterface {
         zerosBuffer.resize(nZeros);
 
         if (!matrix->sequenceSet()) {
-            assert(pattern.getDirection() == FORWARD);
             matrix->setSequence(pattern);
         }
         matrix->initializeMatrix(maxED, zerosBuffer);
@@ -287,7 +286,8 @@ class FMIndex : public IndexInterface {
      * use of the fullReadMatrix pointer. Before calling this function make sure
      * the pointer points to the correct bit-parallel matrix and that the
      * sequence for this matrix has been set.
-     * @param sPos The start positions to be verified.
+     * @param positions Projected ends for single-end edit ALL, otherwise
+     * the earliest starts to verify.
      * @param maxED The maximal edit distance that is allowed for the search.
      * @param minED The minimal edit distance that is allowed for the search.
      * @param occ Data structure with the in-index and in-text occurrences, if
@@ -295,14 +295,14 @@ class FMIndex : public IndexInterface {
      * this data structure.
      * @param counters The performance counters.
      * @param pattern The pattern to verify.
-     * @param fixedStartPos Whether the start positions are fixed or not.
+     * @param fixed Whether the verification starts at a fixed coordinate.
      */
-    virtual void inTextVerification(const std::vector<length_t>& sPos,
+    virtual void inTextVerification(const std::vector<length_t>& positions,
                                     const length_t& maxED,
                                     const length_t& minED, Occurrences& occ,
                                     Counters& counters,
                                     const Substring& pattern,
-                                    bool fixedStartPos) const override;
+                                    bool fixed) const override;
 
     /**
      * Verifies an in-text occurrence and adds it to the occurrences for the

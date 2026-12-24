@@ -520,7 +520,8 @@ void Counters::reportStatistics(const SequencingMode& sMode) const {
 
 template <typename WordType>
 void InTextVerificationTask<WordType>::doTask(Counters& counters,
-                                              Occurrences& occ) {
+                                              Occurrences& occ,
+                                              bool bothEnds) {
     assert(matrix->sequenceSet());
     counters.inc(Counters::IN_TEXT_STARTED, refs.size());
 
@@ -536,20 +537,42 @@ void InTextVerificationTask<WordType>::doTask(Counters& counters,
             continue;
         }
 
+        const bool reverse = ref.getDirection() == BACKWARD;
         for (i = 0; i < size; ++i) {
-            if (!matrix->computeRow(i + 1, ref.forwardAccessor(i))) {
+            const auto base = ref.forwardAccessor(reverse ? size - 1 - i : i);
+            if (!matrix->computeRow(i + 1, base)) {
                 break;
             }
         }
 
         // did we break before a possible match?
-        if (i <= size - matrix->getSizeOfFinalColumn()) {
+        // A window clipped at the end of the reference can be shorter
+        // than the final column. Test the actual row in single-end ALL.
+        if (occ.singleEndEditAll ? !matrix->inFinalColumn(i)
+                                 : i <= size - matrix->getSizeOfFinalColumn()) {
             counters.inc(Counters::ABORTED_IN_TEXT_VERIF);
             continue;
         }
 
         vector<length_t> refEnds;
-        matrix->findClusterCenters(i, refEnds, maxED, minED);
+        if (bothEnds) {
+            // A cheaper outward neighbor makes this row redundant. An
+            // inward drop can still hide a winner at the opposite endpoint.
+            // Keep these rows too, as windows can cut through a repeat.
+            const auto col = matrix->getNumberOfCols() - 1;
+            auto next = maxED + 1;
+            for (auto row = i; row && matrix->inFinalColumn(row); --row) {
+                const auto score = matrix->at(row, col);
+                // A mandatory terminal gap has a cheaper adjacent span
+                // with the same opposite endpoint. It cannot be a winner.
+                if (score <= maxED && score <= next &&
+                    !matrix->requiresTerminalGap(ref, row))
+                    refEnds.push_back(row);
+                next = score;
+            }
+        } else {
+            matrix->findClusterCenters(i, refEnds, maxED, minED);
+        }
 
         if (refEnds.empty()) {
             counters.inc(Counters::ABORTED_IN_TEXT_VERIF);
@@ -571,8 +594,10 @@ void InTextVerificationTask<WordType>::doTask(Counters& counters,
             }
 
             // make an occurrence
-            occ.addTextOcc(Range(refBegin + bestBegin, refBegin + refEnd),
-                           bestScore, std::move(cigar), strand, pairStatus);
+            const auto range = reverse
+                                   ? Range(ref.end() - refEnd, ref.end() - bestBegin)
+                                   : Range(refBegin + bestBegin, refBegin + refEnd);
+            occ.addTextOcc(range, bestScore, std::move(cigar), strand, pairStatus);
         }
     }
 }
