@@ -297,7 +297,8 @@ In that case, all occurrences with a score `<= b + x`, where `b` is the score of
 By default the value of `x` is `0`.
 
 The other mode is `all` which can be set by adding `-a all` or `--align-mode all` as an option.
-In this mode, all alignments up to some edit distance are reported.
+In this mode, Columba reports alignments up to the requested distance.
+For single-end edit distance, it reports [representative placements](further_info/single_end_all.md) on each reference sequence and strand.
 By default, this value is 0.
 You can set the value by using the `-e` flag.
 `all` mode is generally slower than `best` mode.

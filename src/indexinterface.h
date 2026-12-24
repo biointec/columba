@@ -369,12 +369,25 @@ class IndexInterface {
     // IN TEXT VERIFICATION ROUTINES
     // ----------------------------------------------------------------------------
 
+    // Locate the indexed anchor, then project the unprocessed suffix
+    // onto the reference. With no suffix the alignment end is fixed.
+    void verifyFromEnd(const SARangeBackwards& range, length_t depth,
+                       length_t suffix, length_t maxED, length_t minED,
+                       Occurrences& occ, Counters& counters,
+                       const Substring& pattern) const {
+        auto ends = getBeginPositions(range, 0, depth);
+        for (auto& end : ends)
+            end += std::min(suffix, textLength - 1 - end);
+        inTextVerification(ends, maxED, minED, occ, counters, pattern, suffix == 0);
+    }
+
     /**
      * Verifies the text occurrences in the text and adds them to the
      * occurrences for the edit distance metric. WARNING: This function makes
      * use of the fullReadMatrix pointer. Before calling this function make sure
      * the pointer has been set correctly (using the setIndexInMode function).
-     * @param sPos The start positions to be verified.
+     * @param positions Projected ends for single-end edit ALL, otherwise
+     * the earliest starts to verify.
      * @param maxED The maximal edit distance that is allowed for the search.
      * @param minED The minimal edit distance that is allowed for the search.
      * @param occ Data structure with the in-index and in-text occurrences, if
@@ -382,14 +395,14 @@ class IndexInterface {
      * this data structure.
      * @param counters The performance counters.
      * @param pattern The pattern to verify.
-     * @param fixedStartPos Whether the start positions are fixed or not.
+     * @param fixed Whether the verification starts at a fixed coordinate.
      */
-    virtual void inTextVerification(const std::vector<length_t>& sPos,
+    virtual void inTextVerification(const std::vector<length_t>& positions,
                                     const length_t& maxED,
                                     const length_t& minED, Occurrences& occ,
                                     Counters& counters,
                                     const Substring& pattern,
-                                    bool fixedStartPos) const = 0;
+                                    bool fixed) const = 0;
 
     /**
      * Verifies an in-text occurrence and adds it to the occurrences for the
@@ -724,6 +737,10 @@ class IndexInterface {
     // ----------------------------------------------------------------------------
     // ROUTINES FOR APPROXIMATE MATCHING
     // ----------------------------------------------------------------------------
+
+    // Collect raw edit hits for the naive fallback without filtering twice.
+    void collectNaiveEdit(const std::string& pattern, length_t maxED,
+                          Counters& counters, Occurrences& occurrences);
 
     /**
      * Matches the pattern approximately via a very naive backtracking approach.

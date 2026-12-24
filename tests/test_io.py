@@ -3,6 +3,7 @@
 import gzip
 import os
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -129,6 +130,181 @@ class MapperIO(unittest.TestCase):
     def sam_rows(self, name):
         return [line.split("\t") for line in (self.work / name).read_text().splitlines()
                 if not line.startswith("@")]
+
+    def test_single_end_all_observed_distance(self):
+        # Exhaustively score every nonempty span independently on each
+        # reference and strand. Compare full sets, including secondaries.
+        refs = {"run": "C" + "A" * 21 + "G",
+                "chain": "AC" * 12,
+                "repeat": "AC" * 33 + "AGT" * 24,
+                "palindrome": "GTCA" + "ACGT" * 5 + "GCAT",
+                "end": self.sequence[:40]}
+        reads = {"adjacent": "A" * 20,
+                 "one_error": "AC" * 4 + "GC" + "AC" * 5,
+                 "hidden": "GT" + "AGT" * 12,
+                 "both": "ACGT" * 5,
+                 "right": self.sequence[22:40] + "AT"}
+        self.check_edit_all(refs, reads, 3)
+
+    def test_single_end_all_independent_groups(self):
+        # Separated groups of repetitive hits must be handled independently.
+        refs = {"groups": "AC" * 11 + "TTGTT" + "AC" * 11}
+        self.check_edit_all(refs, {"chain": "AC" * 9 + "G"}, 1)
+
+    def test_single_end_all_direction_changes(self):
+        # Distinct start positions can share an end. The second query
+        # also exercises the verification window after a backward step.
+        refs = {"boundary": "AC" * 33 + "AGT" * 24,
+                "switch": "TGCT" * 14 + "AGTC" * 12,
+                "tail": "GCTAAGC"}
+        reads = {"edge": "AAGTAGTAGTAGTAGTATTAG",
+                 "back": "GCTTGCTAGTCGTCAGTCGTCAGTCAGTCAGTCAGTCAGTC"}
+        self.check_edit_all(refs, reads, 6)
+
+    def test_single_end_all_anchored_end(self):
+        # The suffix fixes the end even when the candidate window would
+        # start before coordinate zero. At k=7 fixed and projected ends
+        # use different bit-vector widths.
+        ref = self.sequence[:48]
+        self.check_edit_all({"first": ref, "next": self.sequence[100:130]},
+                            {"left": "GCTA" + ref[:40],
+                             "right": ref[5:] + "ACG"}, 7)
+
+    def test_single_end_all_short_spans(self):
+        # A CIGAR from a clipped suffix used to be copied onto full spans.
+        refs = {"prefix": "ACGTACGT", "unit": "CCAACC" * 20, "tail": "C" * 7}
+        self.check_edit_all(refs, {"six": "ACACAA", "short": "ACA"}, 4)
+
+    def test_single_end_all_endpoint_eligibility(self):
+        # Exercise shorter ties, endpoints on slopes and reflection ties.
+        refs = {"tie": "CCACACCAACCACA", "middle": "ACAAC",
+                "flanked": "AACCAAC", "mirror": "TA", "reverse": "GTTGGTT"}
+        self.check_edit_all(refs, {"tie": "CACCA", "slope": "AC",
+                                   "gap": "AAC", "mirror": "AT"}, 2)
+
+    def test_single_end_all_reflection(self):
+        query = "ACACACAGAGAG"
+        text = "ATC" + query
+        self.check_edit_all({"left": text, "right": text[::-1]},
+                            {"q": query, "reverse": query[::-1]}, 2)
+
+    def test_single_end_all_join(self):
+        # The last 17 bases of r9 match exactly. Extending into r10
+        # gives an illegal ED 1 match. Keep the legal 17M3I at ED 3.
+        # The surrounding sequences affect dynamic read partitioning.
+        sequences = [
+            "GATCGTCGATCCCATCCCGCCGGACAAGTGCAACCCTGCTTACACGT",
+            "ACACACACACACACACACACACACACACACACACACACACACAC",
+            "AGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGTAGT",
+            "GG",
+            "CGT",
+            "TGCAGGT",
+            "CGGGAGGATGGGAGAACGTCAAAGCCACGTTGCATTCATGGGCCCTTCCC",
+            "TGTACCCCT",
+            "ACACACACACACACACACACACACACACACACACACACACACACACACAC",
+            "TTCCTTGTTTATCAACGGTCTCACCAGCGGCAAACACCACTAATGGGACCGATCAC",
+            "CACACACACACACACACACACACACACACACACACACACACACACACACACA",
+            "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+            "ACCTTGATTCTAGGAGTCTATGTATACTGCCTTCTTCCTGAGCACATTCAATAACGCTAAA",
+        ]
+        refs = {f"r{i}": seq for i, seq in enumerate(sequences)}
+        self.check_edit_all(refs, {"join": "CTAATGGGACCGATCACGAC"}, 4)
+
+    def test_single_end_all_tandem(self):
+        # The candidate [14,158) at ED 13 sits between two perfect copies.
+        # Each of its endpoints has an ED 8 alternative.
+        text = (("A" * 21 + "C") * 8)[:172]
+        self.check_edit_all({"periodic": text, "tail": "GT"},
+                            {"repeat": text[:150]}, 13)
+
+    def check_edit_all(self, refs, reads, limit):
+        for path, records in [("allref", refs), ("allreads", reads)]:
+            (self.work / (path + ".fa")).write_text(
+                "".join(f">{name}\n{seq}\n" for name, seq in records.items()))
+        subprocess.run([BUILD / "columba_build", "-r", "allref", "-f", "allref.fa"],
+                       cwd=self.work, check=True, capture_output=True, timeout=30)
+
+        def spans(ref, query):
+            for start in range(len(ref)):
+                row = list(range(len(query) + 1))
+                for width, base in enumerate(ref[start:start + len(query) + limit], 1):
+                    nxt = [width]
+                    for i, char in enumerate(query):
+                        nxt.append(min(row[i + 1] + 1, nxt[-1] + 1,
+                                       row[i] + (base != char)))
+                    row = nxt
+                    if row[-1] <= limit:
+                        yield row[-1], width, start
+
+        expected = []
+        for name, query in reads.items():
+            reverse = query.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+            for chrom, ref in refs.items():
+                for strand, seq in [(0, query), (16, reverse)]:
+                    pool = list(spans(ref, seq))
+                    starts, ends = {}, {}
+                    for d, width, pos in pool:
+                        starts[pos] = min((d, width), starts.get(pos, (d, width)))
+                        end = pos + width
+                        ends[end] = min((d, width), ends.get(end, (d, width)))
+
+                    def priority(hit):
+                        d, width, pos = hit
+                        return d, width, min(pos, len(ref) - pos - width)
+
+                    kept = []
+                    for hit in sorted(pool, key=priority):
+                        d, width, pos = hit
+                        end = pos + width
+                        if (d, width) != starts[pos] or (d, width) != ends[end]:
+                            continue
+                        if any(rank < priority(hit) and
+                               max(0, pos - p, q - end) <= d + e
+                               for rank, p, q, e in kept):
+                            continue
+                        kept.append((priority(hit), pos, end, d))
+                        expected.append((name, chrom, strand, pos, width, d))
+
+        # These tests also run against RLC with CIGARs enabled.
+        options = [[], ["-p", "uniform"], ["-S", "naive"]]
+        help_text = subprocess.run([BUILD / "columba", "--help"], cwd=self.work,
+                                   capture_output=True, timeout=10)
+        if b"--activate-CIGAR" in help_text.stdout + help_text.stderr:
+            options = [["-aC", *flags] for flags in options]
+        else:
+            options.extend([["-i", "0"], ["-i", "100"]])
+        for k in range(limit + 1):
+            for flags in options:
+                with self.subTest(k=k, flags=flags):
+                    run = self.map_reads("-a", "all", "-e", str(k), "-f", "allreads.fa",
+                                         "-o", "all.sam", "-K", "4", *flags, index="allref")
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    actual = []
+                    for row in self.sam_rows("all.sam"):
+                        if int(row[1]) & 4:
+                            continue
+                        nm = int(next(t[5:] for t in row if t.startswith("NM:i:")))
+                        ref = refs[row[2]]
+                        query = reads[row[0]]
+                        if int(row[1]) & 16:
+                            query = query.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+                        i, j, score = 0, int(row[3]) - 1, 0
+                        for count, op in re.findall(r"(\d+)([MID])", row[5]):
+                            n = int(count)
+                            if op == "M":
+                                score += sum(a != b for a, b in zip(
+                                    query[i:i + n], ref[j:j + n]))
+                            else:
+                                score += n
+                            i += 0 if op == "D" else n
+                            j += 0 if op == "I" else n
+                        self.assertEqual(i, len(reads[row[0]]))
+                        self.assertLessEqual(j, len(ref))
+                        self.assertEqual(score, nm, row)
+                        width = j - (int(row[3]) - 1)
+                        actual.append((row[0], row[2], int(row[1]) & 16,
+                                       int(row[3]) - 1, width, nm))
+                    self.assertCountEqual(actual, [h for h in expected if h[-1] <= k])
 
     def test_cached_intermediate_stratum(self):
         # The first mate has distance 2, between the search bounds 1 and 3.

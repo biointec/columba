@@ -449,6 +449,11 @@ void SearchStrategy::matchWithSearches(const string& seq, const length_t k,
             logger.logWarning(ss);
         }
 
+        if (occs.singleEndEditAll) {
+            // Defer deduplication until we have the candidates from both strands.
+            index.collectNaiveEdit(seq, k, counters, occs);
+            return;
+        }
         vector<TextOcc> textOccs;
 
         (index.*naiveMatchPtr)(seq, k, counters, textOccs);
@@ -508,25 +513,42 @@ void SearchStrategy::matchApproxAllMap(ReadBundle& bundle, length_t maxED,
         return;
     }
 
-    // The occurrences in the text and index
-    Occurrences occ;
+    // The endpoint argument assumes nonempty spans (read length > k).
+    // If a witness is missing, repeat once with every local minimum.
+    bool allLocalMinima = bundle.getRead().size() <= maxED;
+    for (;;) {
+        // The occurrences in the text and index
+        Occurrences occ;
+        // Inference disables output while it searches the mates separately.
+        occ.singleEndEditAll = generateSAMLines && distanceMetric == EDIT;
+        occ.allLocalMinima = allLocalMinima;
 
-    // reset all in-text verification matrices
-    index.resetFullReadMatrices();
+        // reset all in-text verification matrices
+        index.resetFullReadMatrices();
 
-    // set the index in forward mode with the correct sequence
-    index.setIndexInMode(FORWARD_STRAND);
-    // map with the searches
-    matchWithSearches(bundle.getRead(), maxED, counters, occ);
+        // set the index in forward mode with the correct sequence
+        index.setIndexInMode(FORWARD_STRAND);
+        // map with the searches
+        matchWithSearches(bundle.getRead(), maxED, counters, occ);
 
-    // set the index in reverse complement mode with the correct sequence
-    index.setIndexInMode(REVERSE_C_STRAND);
-    // map with the searches
-    matchWithSearches(bundle.getRevComp(), maxED, counters, occ);
+        // set the index in reverse complement mode with the correct sequence
+        index.setIndexInMode(REVERSE_C_STRAND);
+        // map with the searches
+        matchWithSearches(bundle.getRevComp(), maxED, counters, occ);
 
-    // C) get all non-redundant matches mapped to the text
-    result = (this->*filterPtr)(occ, maxED, counters, bundle);
+#ifndef RUN_LENGTH_COMPRESSION
+        // In-text verification used reversed reads. CIGAR generation uses
+        // forward reference coordinates again.
+        if (occ.singleEndEditAll)
+            index.resetFullReadMatrices();
+#endif
+        // C) get all non-redundant matches mapped to the text
+        result = (this->*filterPtr)(occ, maxED, counters, bundle);
 
+        if (!occ.retryWithLocalMinima || allLocalMinima)
+            break;
+        allLocalMinima = true;
+    }
     // D) generate sam output
     if (generateSAMLines) {
         generateOutputSingleEnd(result, bundle, counters, maxED);

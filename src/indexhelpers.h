@@ -35,6 +35,7 @@
 #include <sstream>            // for ostream
 #include <stddef.h>           // for size_t
 #include <string>             // for string, operator+, char_traits, basic_...
+#include <tuple>
 #include <utility>            // for move, pair
 #include <vector>             // for vector
 
@@ -1738,19 +1739,16 @@ class MatrixMetaInfo {
         return eds.size();
     }
 
-    /**
-     * @returns vector with all nodes in the cluster that are a centre and
-     * under the maximal allowed distance, be aware that if there are
-     * multiple centers in the cluster it is very likely that only one of
-     * them will be redundant, but the others might eliminate another
-     * occurrence
-     */
-    std::vector<FMOcc> reportCentersAtEnd() {
-
+    // At an outer turn, the first global minimum is the shortest
+    // minimum. Other uses require every local minimum, including ties.
+    std::vector<FMOcc> reportCentersAtEnd(bool bestOnly = false) {
         std::vector<FMOcc> centers;
-        centers.reserve(lastCell + 1);
-
-        for (length_t i = 0; i <= lastCell; i++) {
+        centers.reserve(bestOnly ? 1 : lastCell + 1);
+        const length_t first = bestOnly
+            ? std::min_element(eds.begin(), eds.begin() + lastCell + 1) - eds.begin()
+            : 0;
+        const length_t last = bestOnly ? first : lastCell;
+        for (length_t i = first; i <= last; ++i) {
             if (eds[i] <= maxED && (i == 0 || eds[i] <= eds[i - 1]) &&
                 (i == lastCell || eds[i] <= eds[i + 1])) {
                 FMOcc m;
@@ -1960,6 +1958,18 @@ class Counters {
  * erase duplicates, and retrieve the occurrences.
  */
 class Occurrences {
+  public:
+    // Only standalone edit ALL uses endpoint eligibility.
+    // In particular, paired inference also invokes the single-end search.
+    bool singleEndEditAll = false;
+    // Search state belongs to this read, including both orientations.
+    bool allLocalMinima = false;
+    bool retryWithLocalMinima = false;
+
+    // Unpadded reference windows that might hide a legal endpoint optimum.
+    using JoinWindows = std::vector<std::tuple<Strand, length_t, length_t>>;
+    JoinWindows joinWindows;
+
   private:
     std::vector<TextOcc> inTextOcc; // the in-text occurrences
     std::vector<FMOcc> inFMOcc;     // the in-index occurrences
@@ -2271,8 +2281,9 @@ template <typename WordType> class InTextVerificationTask {
      * Verify the ref subsequence to the matrix
      * @param counters performance counters
      * @param occ the occurrences, new in-text occurrences may be added
+     * @param bothEnds Collect endpoint optima in a projected edit ALL window.
      */
-    void doTask(Counters& counters, Occurrences& occ);
+    void doTask(Counters& counters, Occurrences& occ, bool bothEnds = false);
 };
 #endif // end not RUN_LENGTH_COMPRESSION
 

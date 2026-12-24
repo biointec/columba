@@ -556,7 +556,7 @@ class BitParallelED : public IBitParallelED {
                 }
 
             } else if ((i > 0) &&
-                       ((mv[b][char2idx[ref.forwardAccessor(i - 1)]] |
+                       ((mv[b][char2idx[ref[i - 1]]] |
                          ~bv[i].D0) &
                         bit)) { // diagonal
                 --i;
@@ -579,10 +579,20 @@ class BitParallelED : public IBitParallelED {
 
         refBegin = i;
 
-        // reverse the cigar as it was created from end to beginning
-        for (auto it = vCIGAR.crbegin(); it != vCIGAR.crend(); ++it) {
-            CIGAR += fmt::format("{}{}", it->second, it->first);
-        }
+        // Traceback on a reversed window already runs in SAM order.
+        if (ref.getDirection() == FORWARD)
+            std::reverse(vCIGAR.begin(), vCIGAR.end());
+        for (const auto& op : vCIGAR)
+            CIGAR += fmt::format("{}{}", op.second, op.first);
+    }
+
+    // Inspect the same horizontal and diagonal predecessors as traceBack.
+    // If neither is optimal, every traceback starts with a vertical gap.
+    bool requiresTerminalGap(const Substring& ref, uint32_t i) const {
+        const auto block = i / BLOCK_SIZE;
+        const auto bit = WordType(1) << (n - 1 - block * BLOCK_SIZE + DIAG_R0);
+        const auto match = mv[block][char2idx[ref[i - 1]]];
+        return !(bit & (bv[i].HP | match | ~bv[i].D0));
     }
 
     /**

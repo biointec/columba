@@ -21,6 +21,7 @@
 #include "definitions.h"
 #include "indexhelpers.h"
 #include "indexio.h"
+#include "allmatches.h"
 #include "logger.h"
 
 #include "search.h" // for Search
@@ -396,12 +397,21 @@ void IndexInterface::goToInTextVerificationEdit(
     return;
 #else
 
-    // we need to find the earliest possible position in the text
-    // where the pattern could occur. To do this we need to find the highest
-    // startDifference with the position in the current node
-    length_t st = parts[s.getLowestPartProcessedBefore(idx)].begin();
-    length_t startDiff = st + s.getMaxED();
+    const auto st = parts[s.getLowestPartProcessedBefore(idx)].begin();
+    if (occ.singleEndEditAll) {
+        // Anchor at the side that stays put during this extension.
+        const bool backward = dir == BACKWARD;
+        const auto anchor = backward
+                                ? parts[s.getHighestPartProcessedBefore(idx)].end()
+                                : st;
+        const auto depth = backward ? sMatch.getDepth() + node.getRow() : 0;
+        verifyFromEnd(node.getRanges().getRangeSA(), depth, pattern.size() - anchor,
+                      s.getMaxED(), s.getMinED(), occ, counters, pattern);
+        return;
+    }
 
+    // Forward verification needs the earliest possible start.
+    length_t startDiff = st + s.getMaxED();
     if (st == 0) {
         startDiff = 0;
     } else if (dir == BACKWARD) {
@@ -509,12 +519,22 @@ void IndexInterface::recApproxMatchEdit(
                          bpED->at(0, p.size()));
     }
 
-    // At a reference boundary there may be no DNA extension to finish
-    // the cluster. Process the final column before leaving this branch.
+    // The sentinel has no DNA child. Its suffix can share an interval
+    // with other suffixes that do extend, so check the total child width.
     auto extend = [&](const FMPos& pos) {
         const auto pending = stack.size();
         extendFMPos(pos, stack, counters);
-        if (stack.size() == pending && bpED->inFinalColumn(pos.getDepth())) {
+        if ((!occ.singleEndEditAll && stack.size() != pending) ||
+            !bpED->inFinalColumn(pos.getDepth()))
+            return;
+        bool atEnd = stack.size() == pending;
+        if (occ.singleEndEditAll && !atEnd) {
+            auto left = pos.getRanges().width();
+            for (auto i = pending; i < stack.size(); ++i)
+                left -= stack[i].getRanges().width();
+            atEnd = left != 0;
+        }
+        if (atEnd) {
             goDeeper(cluster, idx + 1, s, parts, occ, counters, descOther,
                      initOther, {});
         }
@@ -629,9 +649,26 @@ void IndexInterface::goDeeper(MatrixMetaInfo& cluster, const length_t& nIdx,
     bool isEdge = s.isEdge(nIdx - 1);
     const auto& lowerBound = s.getLowerBound(nIdx - 1);
 
+    // A reciprocal optimum uses a cheapest, shortest prefix at an
+    // outer turn. Interior turns and fallback passes keep local minima.
+    if (occ.singleEndEditAll && nIdx < parts.size() &&
+        s.getDirectionSwitch(nIdx)) {
+        const auto restore = this->dir;
+        for (auto& m :
+             cluster.reportCentersAtEnd(isEdge && !occ.allLocalMinima)) {
+            if (!m.isValid() || m.getDistance() < lowerBound)
+                continue;
+#ifdef RUN_LENGTH_COMPRESSION
+            m.reverseMatchedStr();
+#endif
+            recApproxMatchEdit(s, m, occ, parts, counters, nIdx, {}, {},
+                               descOtherD, initOtherD);
+            setDirection(restore, s.isUnidirectionalBackwards(nIdx - 1));
+        }
+        return;
+    }
+
     if (isEdge) {
-        // if this is final piece report highest minimum (to get shortest
-        // match)
         if (nIdx == parts.size()) {
             auto matches = cluster.reportCentersAtEnd();
 #ifdef RUN_LENGTH_COMPRESSION
@@ -1118,6 +1155,16 @@ void IndexInterface::approxMatchesNaive(const std::string& pattern,
 
     Occurrences occurrences;
 
+    collectNaiveEdit(pattern, maxED, counters, occurrences);
+    const auto& bundle = ReadBundle::createBundle(pattern, strand);
+    matches = getUniqueTextOccurrences(occurrences, maxED, counters, bundle);
+
+    generateCIGARS(matches, counters, bundle);
+}
+
+void IndexInterface::collectNaiveEdit(const string& pattern, length_t maxED,
+                                      Counters& counters,
+                                      Occurrences& occurrences) {
     resetMatrices(1); // reset one matrix (both 64 and 128 bit)
     IBitParallelED* matrix;
     if (maxED > BitParallelED64::getMatrixMaxED()) {
@@ -1178,24 +1225,22 @@ void IndexInterface::approxMatchesNaive(const std::string& pattern,
         }
 
 #ifndef RUN_LENGTH_COMPRESSION // check for in-text verification
-        if (currentNode.getRanges().width() <= getSwitchPoint()) {
-            // Backward search located a suffix ending at pos + row.
-            // A full match can span pattern.size() +/- maxED characters.
-            const length_t startDiff = pattern.size() + maxED - row;
-            const auto& startPos = getBeginPositions(
-                currentNode.getRanges().getRangeSA(), startDiff);
-            inTextVerification(startPos, maxED, 0, occurrences, counters,
-                               {pattern, FORWARD}, false);
+        if (currentNode.getRanges().width() <= getSwitchPoint() &&
+            (!occurrences.singleEndEditAll || pattern.size() > maxED)) {
+            const auto& range = currentNode.getRanges().getRangeSA();
+            if (occurrences.singleEndEditAll) {
+                verifyFromEnd(range, row, 0, maxED, 0, occurrences, counters,
+                              {pattern, FORWARD});
+            } else {
+                const auto starts = getBeginPositions(range, pattern.size() + maxED - row);
+                inTextVerification(starts, maxED, 0, occurrences, counters,
+                                   {pattern, FORWARD}, false);
+            }
             continue;
         }
 #endif // end non RLC
         extendFMPos(currentNode, stack, counters);
     }
-
-    const auto& bundle = ReadBundle::createBundle(pattern, strand);
-    matches = getUniqueTextOccurrences(occurrences, maxED, counters, bundle);
-
-    generateCIGARS(matches, counters, bundle);
 }
 
 void IndexInterface::approxMatchesNaiveHamming(const std::string& pattern,
@@ -1498,6 +1543,15 @@ vector<TextOcc> IndexInterface::getUniqueTextOccurrences(
             occ.addTextOcc(std::move(tOcc));
         }
     }
+
+    if (occ.singleEndEditAll)
+        return all_matches::select(occ, startPos, maxED, bundle,
+#ifdef RUN_LENGTH_COMPRESSION
+                                   nullptr
+#else
+                                   &getText()
+#endif
+        );
 
     // erase equal occurrences from the in-text occurrences, note
     // that an in-text occurrence with calculated CIGAR string takes

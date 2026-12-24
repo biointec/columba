@@ -257,60 +257,96 @@ void FMIndex::verifyExactPartialMatchInText(const FMOcc& startMatch,
     // Immediately switch to in-text verification
     counters.inc(Counters::IMMEDIATE_SWITCH);
 
-    // A) find out highest possible difference
-    length_t startDiff = (beginInPattern == 0) ? 0 : beginInPattern + maxED;
+    const auto& range = startMatch.getRanges().getRangeSA();
+    if (occ.singleEndEditAll) {
+        const auto depth = startMatch.getDepth();
+        verifyFromEnd(range, depth, pattern.size() - beginInPattern - depth,
+                      maxED, minED, occ, counters, pattern);
+        return;
+    }
 
-    // B) get the possible begin positions
-    const auto& partialStarts =
-        getBeginPositions(startMatch.getRanges().getRangeSA(), startDiff);
-
-    // C) verify these positions in the text
-    inTextVerification(partialStarts, maxED, minED, occ, counters, pattern,
+    const auto diff = beginInPattern == 0 ? 0 : beginInPattern + maxED;
+    const auto starts = getBeginPositions(range, diff);
+    inTextVerification(starts, maxED, minED, occ, counters, pattern,
                        beginInPattern == 0);
 }
 
-void FMIndex::inTextVerification(const vector<length_t>& startPos,
+void FMIndex::inTextVerification(const vector<length_t>& positions,
                                  const length_t& maxED, const length_t& minED,
                                  Occurrences& occ, Counters& counters,
                                  const Substring& pattern,
-                                 bool fixedStartPos) const {
+                                 bool fixed) const {
 
     assert(pattern.getDirection() == FORWARD);
 
-    // find the number of required zeros
-    length_t nZeros = (fixedStartPos) ? 1 : 2 * maxED + 1;
-    bool matrix64 = use64Matrix(nZeros, maxED);
-
-    IBitParallelED* matrix;
-    if (matrix64)
-        matrix = fullReadMatrix;
-    else
-        matrix = fullReadMatrix128;
-
-    // initialize the matrix
-    initializeMatrix(matrix, pattern, nZeros, maxED);
-    length_t nRows = matrix->getNumberOfRows();
-
-    // get the substrings and their start positions
+    // With the read and window reversed, each final-column score
+    // describes a start. Distinct starts can share an optimal end.
+    const bool reverse = occ.singleEndEditAll;
+    const length_t nZeros = fixed ? 1 : 2 * maxED + 1;
+    const bool matrix64 = use64Matrix(nZeros, maxED);
+    auto query = pattern;
+    if (reverse)
+        query.setDirection(BACKWARD);
+    const auto matrix = initializeAndSelectInTextMatrix(nZeros, maxED, query);
+    const length_t width = matrix->getNumberOfRows() - 1;
     vector<Substring> refs;
-    refs.reserve(startPos.size());
-    for (const auto& start : startPos) {
+    refs.reserve(positions.size());
+    for (const auto pos : positions) {
+        if (!reverse) {
+            refs.emplace_back(getSubstring(pos, min(textLength - 1, pos + width)));
+            continue;
+        }
 
-        // A) find the highest possible end
-        length_t maxEnd = textLength - 1; // -1 to remove the $ character
-        length_t hEnd = min(maxEnd, start + nRows - 1);
-        // B) Get the reference subsequence
-        refs.emplace_back(getSubstring(start, hEnd));
+        // A projected end can move by k in either direction. A fixed
+        // end needs only one starting row. Never align across a join.
+        const length_t m = pattern.size();
+        const auto limit = fixed ? pos : pos + min(maxED, textLength - 1 - pos);
+        auto p = pos > m + maxED ? pos - m - maxED : 0;
+        auto boundary = upper_bound(startPos.begin(), startPos.end(), p);
+        if (!occ.allLocalMinima && *boundary < limit)
+            occ.joinWindows.emplace_back(strand, p, limit);
+        for (; p < limit; ++boundary) {
+            const auto end = min(*boundary, limit);
+            if (end - p >= m - maxED)
+                refs.emplace_back(text, p, end, BACKWARD);
+            p = end;
+        }
     }
 
-    if (matrix64) {
-        InTextVerificationTask<uint64_t> task(
-            refs, fullReadMatrix, maxED, minED, strand, pairStatus, noCIGAR);
-        task.doTask(counters, occ);
-    } else {
-        InTextVerificationTask<UInt128> task(
-            refs, fullReadMatrix128, maxED, minED, strand, pairStatus, noCIGAR);
-        task.doTask(counters, occ);
+    const bool bothEnds = reverse && !fixed;
+    const auto before = occ.textOccSize();
+    // A reciprocal optimum must already be a shortest optimum at its
+    // start. Collect the opposite profile only on the conservative path,
+    // where it can provide evidence against a provisional winner.
+    const bool secondPass = bothEnds && occ.allLocalMinima;
+    for (unsigned pass = 0; pass < (secondPass ? 2u : 1u); ++pass) {
+        // An anchored end needs only the backward pass. On retry, a projected
+        // end also needs the best spans per end. The other mate's
+        // matrix is unused in single-end mode and caches the forward read.
+        if (pass) {
+            if (occ.textOccSize() == before)
+                break;
+            assert(pairStatus == FIRST_IN_PAIR);
+            for (auto& ref : refs)
+                ref.setDirection(FORWARD);
+        }
+        const auto slot = pass ? SECOND_IN_PAIR : pairStatus;
+        const auto lower = reverse ? 0 : minED;
+        if (matrix64) {
+            auto& dp = getFullReadMatrix(strand, slot);
+            if (pass)
+                initializeMatrix(&dp, pattern, nZeros, maxED);
+            InTextVerificationTask<uint64_t> task(refs, &dp, maxED, lower,
+                                                  strand, pairStatus, noCIGAR);
+            task.doTask(counters, occ, bothEnds);
+        } else {
+            auto& dp = getFullReadMatrix128(strand, slot);
+            if (pass)
+                initializeMatrix(&dp, pattern, nZeros, maxED);
+            InTextVerificationTask<UInt128> task(refs, &dp, maxED, lower,
+                                                 strand, pairStatus, noCIGAR);
+            task.doTask(counters, occ, bothEnds);
+        }
     }
 }
 
